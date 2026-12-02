@@ -1,0 +1,136 @@
+{
+  "version": 1,
+  "name": "Metacog retrieval benchmark (Jurafsky & Martin, ch. 7)",
+  "description": "Twenty questions about transformers and pretraining, answered only from data/sample.pdf. Each relevant_chunk_ids list was produced by reading the chunk text at the recorded chunk geometry: a chunk is labelled relevant only when it contains the passage that answers the question, and evidence records the passage that justifies the label. Figure-only chunks and overlapping copies of a passage already labelled at another chunk are not relabelled. Questions range from paraphrases (where cosine similarity should help) to rare exact terms such as RMSNorm, KV cache and top-p (where full-text search should help).",
+  "corpus": {
+    "path": "data/sample.pdf",
+    "document_id": "sample",
+    "sha256": "da163c809e49c3dc1ac5acd6447cb76ef9ff1a75b52617656ce509812a8e6b6b",
+    "chunk_size": 500,
+    "overlap": 100,
+    "chunk_count": 287,
+    "embedding_model": "sentence-transformers/all-MiniLM-L6-v2"
+  },
+  "queries": [
+    {
+      "id": "q01",
+      "question": "Why are static word embeddings a problem for representing what a word means in context?",
+      "relevant_chunk_ids": ["sample:3:18", "sample:3:19"],
+      "evidence": "3:18 - word2vec and other static embeddings give a word the same vector irrespective of context; 3:19 - a static vector for 'it' cannot capture its richer meaning in context."
+    },
+    {
+      "id": "q02",
+      "question": "In the chicken and road sentences, how does the model know what the pronoun 'it' refers to?",
+      "relevant_chunk_ids": ["sample:3:20", "sample:4:33"],
+      "evidence": "3:20 - 'it' is the chicken in the tired sentence and the road in the wide one; 4:33 - self-attention puts high weight on the chicken and road tokens when representing 'it'."
+    },
+    {
+      "id": "q03",
+      "question": "What three roles do the query, key and value vectors play in an attention head?",
+      "relevant_chunk_ids": ["sample:6:46", "sample:6:47"],
+      "evidence": "6:46 - query is the current element, key is a preceding element compared to it; 6:47 - value is the preceding element that gets weighted and summed."
+    },
+    {
+      "id": "q04",
+      "question": "Why is the query-key dot product divided by the square root of dk?",
+      "relevant_chunk_ids": ["sample:6:49", "sample:6:51"],
+      "evidence": "6:49 - a dot product can be arbitrarily large and exponentiating it causes numerical issues and lost gradients, so it is scaled by sqrt(dk); 6:51 - the scaled score qi.kj/sqrt(dk) in the attention equations."
+    },
+    {
+      "id": "q05",
+      "question": "What shapes do the WQ, WK and WV matrices have, and what were d, dk and dv in the original transformer?",
+      "relevant_chunk_ids": ["sample:7:56", "sample:8:60"],
+      "evidence": "7:56 - WQ and WK are [d x dk], WV is [d x dv], WO is [dv x d], with d=512 and dk=dv=64 in Vaswani et al.; 8:60 repeats the shapes for each head."
+    },
+    {
+      "id": "q06",
+      "question": "Why use multiple attention heads instead of a single head?",
+      "relevant_chunk_ids": ["sample:7:57", "sample:7:58"],
+      "evidence": "7:57 - each head can specialize for different linguistic relationships or patterns; 7:58 - A parallel heads with their own parameters model different aspects of the relations among inputs."
+    },
+    {
+      "id": "q07",
+      "question": "What are the components of a transformer block besides the self-attention layer?",
+      "relevant_chunk_ids": ["sample:8:65", "sample:8:66"],
+      "evidence": "8:65 - the block also has a feedforward layer, residual connections and normalizing layers (layer norm); 8:66 - the residual stream view of those components."
+    },
+    {
+      "id": "q08",
+      "question": "How does the feedforward layer differ from attention, and how large is its hidden dimension?",
+      "relevant_chunk_ids": ["sample:10:76", "sample:10:77"],
+      "evidence": "10:76 - a fully connected two-layer network applied position-wise, unlike attention which mixes token positions; 10:77 - weights shared across positions and dff is commonly 4 times d (512 to 2048)."
+    },
+    {
+      "id": "q09",
+      "question": "How is layer norm computed on a hidden vector?",
+      "relevant_chunk_ids": ["sample:11:85", "sample:11:86"],
+      "evidence": "11:85 - mean and standard deviation over the d elements, then each component minus the mean over sigma, giving zero mean and unit variance; 11:86 - the normalized vector and the learnable gain and offset."
+    },
+    {
+      "id": "q10",
+      "question": "What is RMSNorm and how does it differ from layer norm?",
+      "relevant_chunk_ids": ["sample:11:87"],
+      "evidence": "11:87 - RMSNorm rescales by the root-mean-square statistic but skips the mean-centering step."
+    },
+    {
+      "id": "q11",
+      "question": "How does the causal mask prevent attention from looking at future tokens?",
+      "relevant_chunk_ids": ["sample:13:107", "sample:13:108"],
+      "evidence": "13:107 - the upper-triangular scores are set to minus infinity so the softmax turns them into zero; 13:108 - the mask matrix M is minus infinity for j > i and 0 otherwise."
+    },
+    {
+      "id": "q12",
+      "question": "Why is attention quadratic in the length of the input?",
+      "relevant_chunk_ids": ["sample:13:109", "sample:14:114"],
+      "evidence": "13:109 - at each layer dot products are computed between each pair of tokens, so cost grows with the square of the length; 14:114 - that makes attention expensive over very long documents."
+    },
+    {
+      "id": "q13",
+      "question": "How are positional embeddings combined with token embeddings to form the input?",
+      "relevant_chunk_ids": ["sample:17:134", "sample:17:136"],
+      "evidence": "17:134 - the word embedding for each input is added to its corresponding positional embedding, both [1 x d]; 17:136 - row i of X is E[id(i)] plus Epos[i]."
+    },
+    {
+      "id": "q14",
+      "question": "What is weight tying in the language modeling head?",
+      "relevant_chunk_ids": ["sample:18:150", "sample:19:151"],
+      "evidence": "18:150 - weight tying reuses the same weights for two matrices, tying the linear layer to the transpose of the embedding matrix E; 19:151 - E maps one-hot vectors to embeddings and E transpose maps back to vocabulary scores."
+    },
+    {
+      "id": "q15",
+      "question": "What is greedy decoding and what is its main problem?",
+      "relevant_chunk_ids": ["sample:20:162", "sample:21:166"],
+      "evidence": "20:162 - at each step choose the vocabulary token with the highest probability, the argmax; 21:166 - the text is generic and repetitive, and decoding is deterministic."
+    },
+    {
+      "id": "q16",
+      "question": "How does temperature sampling change the next-token probability distribution?",
+      "relevant_chunk_ids": ["sample:22:181", "sample:23:183", "sample:23:189"],
+      "evidence": "22:181 - reshape the distribution to raise high-probability tokens and lower low-probability ones; 23:183 - divide the logits by tau before the softmax; 23:189 - larger inputs to the softmax push high values toward 1 and low values toward 0."
+    },
+    {
+      "id": "q17",
+      "question": "How does top-p (nucleus) sampling differ from top-k sampling?",
+      "relevant_chunk_ids": ["sample:24:200", "sample:24:201", "sample:25:202"],
+      "evidence": "24:200 - keep the top p percent of the probability mass instead of a fixed number of words; 24:201 - measuring probability rather than a word count adapts the candidate pool to the context; 25:202 - the smallest set of words whose cumulative probability reaches p."
+    },
+    {
+      "id": "q18",
+      "question": "What loss function is used to pretrain a transformer language model?",
+      "relevant_chunk_ids": ["sample:25:205", "sample:25:206", "sample:25:208"],
+      "evidence": "25:205 - cross-entropy loss between the predicted distribution and the correct distribution; 25:206 - the loss sums -y[w] log yhat[w] over the vocabulary; 25:208 - with a one-hot target it reduces to minus the log probability of the next word."
+    },
+    {
+      "id": "q19",
+      "question": "How is perplexity related to cross-entropy loss?",
+      "relevant_chunk_ids": ["sample:27:222", "sample:27:223"],
+      "evidence": "27:222 - perplexity is the exponent of the mean cross-entropy loss; 27:223 - the loss is in nats, and lower perplexity means a better model."
+    },
+    {
+      "id": "q20",
+      "question": "What is the KV cache and why is it needed at inference time?",
+      "relevant_chunk_ids": ["sample:28:230", "sample:28:231"],
+      "evidence": "28:230 - recomputing the key and value vectors of all prior tokens for each new token wastes computation; 28:231 - the KV cache stores them in memory and reuses them."
+    }
+  ]
+}

@@ -450,6 +450,138 @@ stop-word queries, rank ordering, document filtering, GIN index use via
 `EXPLAIN`, fusion of disjoint and overlapping result lists, metadata
 preservation, `candidate_k`/`top_k`/`rrf_k` behaviour and one real-MiniLM run.
 
+## Retrieval evaluation (stage 5 vs stage 6)
+
+`eval/retrieval_queries.json` holds 20 hand-labelled questions about
+transformers and pretraining, all answerable from `data/sample.pdf`, and
+`scripts/evaluate_retrieval.py` scores the stage-5 semantic retriever and the
+stage-6 hybrid retriever on exactly the same questions. Neither retriever
+changes: both are built with their own defaults and called with the same
+`top_k` and the same `document_id`.
+
+| File | Purpose |
+| --- | --- |
+| `eval/retrieval_queries.json` | questions, relevant chunk ids, evidence, corpus fingerprint |
+| `src/retrieval_eval.py` | metric functions, dataset validation, report formatting |
+| `scripts/evaluate_retrieval.py` | verifies the corpus, ingests it if needed, prints the report |
+| `tests/test_retrieval_eval.py` | pure metric/dataset tests plus a database end-to-end test |
+
+### How the labels were made
+
+The corpus is chunked at **500/100** characters — the geometry where
+`all-MiniLM-L6-v2` reads every chunk of this PDF (287 of them) inside its
+256-token limit — and every label was chosen by reading the chunk text.
+
+- A chunk is relevant only when it contains the passage that answers the
+  question. Sharing the topic, a figure caption, or an overlapping copy of a
+  passage already labelled at another chunk does not make a chunk relevant.
+- `evidence` in the dataset quotes what answers the question, so a reviewer can
+  check a label without opening the PDF.
+- The corpus block pins the PDF's SHA-256, the chunk geometry and the chunk
+  count. `scripts/evaluate_retrieval.py` re-chunks the corpus, refuses a file
+  with a different hash, and fails if any labelled chunk id does not exist in
+  that chunking — a stale label is an error, not a silent miss.
+
+Labels are a curated set of best-answer passages, not an exhaustive judgement of
+every chunk that touches the topic, so Recall@5 is conservative: retrieving a
+different-but-correct passage still counts as a miss. Both retrievers are judged
+against the same labels, so the comparison stays fair.
+
+### Metrics
+
+All three metrics read **ranks only**, never the retrievers' scores, so they are
+valid for cosine similarity, `ts_rank_cd` and an RRF score alike.
+
+| Metric | Definition |
+| --- | --- |
+| Recall@5 | fraction of the question's labelled chunks present in the top 5 |
+| MRR@5 | `1 / rank` of the first labelled chunk; `0` if none is in the top 5 |
+| nDCG@5 | binary-gain DCG over the observed order divided by the ideal order's DCG |
+
+### Running it
+
+Prerequisites: the `chunks` table (`alembic upgrade head`) and the corpus.
+`data/` is git-ignored, so a fresh clone has no `data/sample.pdf`; put the PDF
+with the dataset's SHA-256 back at that path (or pass `--corpus`).
+
+```bash
+DATABASE_URL=postgresql+psycopg://metacog:metacog@localhost:5432/metacog \
+  .venv/Scripts/python scripts/evaluate_retrieval.py
+
+# corpus already ingested, different cut-off, machine-readable output
+.venv/Scripts/python scripts/evaluate_retrieval.py --skip-ingest --k 10 --json results.json
+```
+
+| Option | Meaning |
+| --- | --- |
+| `--dataset PATH` | labelled set (default `eval/retrieval_queries.json`) |
+| `--corpus PATH` | PDF to ingest instead of the dataset's recorded path |
+| `--database-url URL` | database to use (default `DATABASE_URL`) |
+| `--k N` | cut-off for every metric (default 5, max 100) |
+| `--json PATH` | also write per-question results and aggregates as JSON |
+| `--skip-ingest` | require the corpus to be stored already; never embed |
+| `--reset-document` | delete this document's chunks before ingesting |
+
+The first run embeds the 287 chunks (about half a minute on CPU); later runs
+reuse them, and `--skip-ingest` makes that explicit. Ingestion is idempotent and
+refuses to mix the document's chunks with rows from a different chunking, so a
+rerun on the same database reproduces the same numbers.
+
+### Results
+
+Measured on a fresh database with the 287-chunk corpus, `k = 5`:
+
+| System | Recall@5 | MRR@5 | nDCG@5 |
+| --- | --- | --- | --- |
+| Semantic (stage 5) | 0.575 | 0.564 | 0.484 |
+| Hybrid (stage 6) | 0.575 | 0.614 | 0.506 |
+| Difference | 0.000 | +0.050 | +0.022 |
+
+| # | Question | Recall@5 | MRR@5 S | MRR@5 H | nDCG@5 S | nDCG@5 H |
+| --- | --- | --- | --- | --- | --- | --- |
+| q01 | Why are static word embeddings a problem for representing what a word means in context? | 0.50 | 0.200 | 0.200 | 0.237 | 0.237 |
+| q02 | In the chicken and road sentences, how does the model know what the pronoun 'it' refers to? | 0.50 | 0.333 | 0.333 | 0.307 | 0.307 |
+| q03 | What three roles do the query, key and value vectors play in an attention head? | 0.50 | 1.000 | 1.000 | 0.613 | 0.613 |
+| q04 | Why is the query-key dot product divided by the square root of dk? | 0.50 | 1.000 | 1.000 | 0.613 | 0.613 |
+| q05 | What shapes do the WQ, WK and WV matrices have, and what were d, dk and dv in the original transformer? | 0.50 | 1.000 | 1.000 | 0.613 | 0.613 |
+| q06 | Why use multiple attention heads instead of a single head? | 0.50 | 0.333 | 0.333 | 0.307 | 0.307 |
+| q07 | What are the components of a transformer block besides the self-attention layer? | 0.50 | 1.000 | 1.000 | 0.613 | 0.613 |
+| q08 | How does the feedforward layer differ from attention, and how large is its hidden dimension? | 0.50 | 0.500 | 0.500 | 0.387 | 0.387 |
+| q09 | How is layer norm computed on a hidden vector? | 0.50 | 0.250 | 0.250 | 0.264 | 0.264 |
+| q10 | What is RMSNorm and how does it differ from layer norm? | 1.00 | 1.000 | 1.000 | 1.000 | 1.000 |
+| q11 | How does the causal mask prevent attention from looking at future tokens? | 0.00 | 0.000 | 0.000 | 0.000 | 0.000 |
+| q12 | Why is attention quadratic in the length of the input? | 0.50 | 0.500 | 1.000 | 0.387 | 0.613 |
+| q13 | How are positional embeddings combined with token embeddings to form the input? | 1.00 | 0.333 | 0.333 | 0.544 | 0.544 |
+| q14 | What is weight tying in the language modeling head? | 0.50 | 0.500 | 1.000 | 0.387 | 0.613 |
+| q15 | What is greedy decoding and what is its main problem? | 1.00 | 0.500 | 0.500 | 0.693 | 0.693 |
+| q16 | How does temperature sampling change the next-token probability distribution? | 0.33 | 0.333 | 0.333 | 0.235 | 0.235 |
+| q17 | How does top-p (nucleus) sampling differ from top-k sampling? | 0.67 | 0.500 | 0.500 | 0.478 | 0.478 |
+| q18 | What loss function is used to pretrain a transformer language model? | 0.00 | 0.000 | 0.000 | 0.000 | 0.000 |
+| q19 | How is perplexity related to cross-entropy loss? | 1.00 | 1.000 | 1.000 | 1.000 | 1.000 |
+| q20 | What is the KV cache and why is it needed at inference time? | 1.00 | 1.000 | 1.000 | 1.000 | 1.000 |
+
+What the numbers show:
+
+- Hybrid kept every relevant chunk the semantic run found (per-question
+  Recall@5 is identical) and moved q12 and q14 from rank 2 to rank 1, where the
+  question repeats a rare exact term ("quadratic", "weight tying"). The gain is
+  therefore in ranking (MRR, nDCG), not in coverage.
+- Both systems miss q11 and q18. Semantic search is pulled towards chunks about
+  "causal language models" and the "language model head", and the keyword branch
+  ANDs all content words (stage 6's documented `websearch_to_tsquery`
+  behaviour), so no chunk matches "mask prevent looking future tokens" and the
+  fusion has only one list. That is a limitation of the current keyword parser,
+  not something this benchmark changed.
+- q16, q17 and q18 score below the rest because their answers are spread over
+  several chunks or one labelled chunk ranks outside the top 5.
+
+Limitations: one 34-page document and 20 questions, so treat the differences as
+observations on this corpus, not as a general claim about hybrid retrieval. The
+labels are a curated best-answer set rather than exhaustive qrels, and adjacent
+overlapping chunks that restate a labelled passage are not relabelled, which
+makes Recall@5 conservative. Reranking and answer generation remain out of
+scope.
+
 ## What gets installed
 
 | Area | Packages |
@@ -498,6 +630,9 @@ src/database.py       chunks table + engine/session config (stage 4)
 src/vector_store.py   insert/read embedded chunks in PostgreSQL (stage 4)
 src/retriever.py      natural-language query → top-K chunks (stage 5)
 src/hybrid_retriever.py  semantic + keyword search fused by RRF (stage 6)
+src/retrieval_eval.py Recall@k / MRR@k / nDCG@k + dataset validation
+eval/retrieval_queries.json  labelled questions for the stage-5 vs stage-6 benchmark
+scripts/evaluate_retrieval.py  run the retrieval benchmark
 alembic/              migrations (DATABASE_URL comes from the environment)
-tests/                unittest suite for all six stages
+tests/                unittest suite for every stage and the evaluation
 ```
