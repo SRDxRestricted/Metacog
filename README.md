@@ -111,6 +111,11 @@ print(chunks[0].chunk_id, chunks[0].page_number)   # handbook:1:1 1
 print(chunks[0].text[:80])
 ```
 
+Chunk geometry has one source of truth: `ChunkingConfig`'s defaults, exposed
+as `DEFAULT_CHUNK_SIZE` (1000) and `DEFAULT_CHUNK_OVERLAP` (150). The
+`CHUNK_SIZE` / `CHUNK_OVERLAP` lines in `.env.example` mirror those values,
+and `tests/test_config_consistency.py` fails if the two ever drift apart.
+
 How it splits:
 
 - **One page at a time**, so a chunk never spans a page break and its
@@ -161,27 +166,36 @@ How it works:
   product — which is also what a pgvector cosine index expects later.
 - **Blank or wrongly typed input raises** (`ValueError` / `TypeError`) instead of
   producing 384 meaningless numbers; `embed_chunks([])` returns `[]`.
+- **Token limits are enforced, not truncated**: every chunk and query is
+  measured with the model's own tokenizer before it is encoded; one over
+  `max_seq_length` raises `TokenLimitExceeded` (a `ValueError`) naming the
+  `chunk_id` (or `"query"`), its token count and the 256-token limit.
+  `service.token_length(text)` and `service.check_token_limit(text, label=...)`
+  expose the same measurement.
 - **Queries are embedded independently**, with no document state involved, so
   they land in the same vector space as the chunks.
-- `service.max_seq_length` and `service.token_length(text)` let you check
-  truncation before trusting a vector.
 
-### Token truncation limit
+### Token limit (rejected, not truncated)
 
-`all-MiniLM-L6-v2` reads at most **256 tokens** per input and **silently
-truncates anything longer**. On `data/sample.pdf` the corpus averages ~0.26
-tokens per character, but dense maths/prose sections reach ~0.59:
+`all-MiniLM-L6-v2` reads at most **256 tokens** per input. Each chunk and
+query is measured with the model's own tokenizer first; one over the limit
+raises `TokenLimitExceeded` naming the `chunk_id` (or the query), the token
+count and the 256-token limit, and nothing in that batch is embedded. Text is
+never shortened silently, so no vector or citation can point at text the model
+did not read. On `data/sample.pdf` the corpus averages ~0.26 tokens per
+character, but dense maths/prose sections reach ~0.59:
 
-| `chunk_size` / `overlap` | chunks | avg tokens | max tokens | over 256 |
+| `chunk_size` / `overlap` | chunks | avg tokens | max tokens | rejected |
 | --- | --- | --- | --- | --- |
-| 1000 / 150 (code default) | 132 | 213 | 534 | 25 (18.9%) |
-| 800 / 120 (`.env`) | 171 | 168 | 430 | 12 (7.0%) |
+| 1000 / 150 (default, `.env.example`) | 132 | 213 | 534 | 25 (18.9%) |
+| 800 / 120 | 171 | 168 | 430 | 12 (7.0%) |
 | 500 / 100 | 287 | 109 | 254 | 0 (0%) |
 
-Character sizes above roughly 500 therefore lose the tail of the longest chunks.
-500/100 stays under the limit on this corpus, but with only a 2-token margin —
-measure your own corpus before relying on a size. Truncation is silent, so
-character-based sizing is the main limitation of this stage.
+Character sizes above roughly 500 therefore exceed the limit on this corpus;
+at the default 1000/150 that is 25 of 132 chunks, so those documents need a
+smaller `ChunkingConfig` (500/100 stays under, with only a 2-token margin).
+Character-based sizing is still the main limitation of this stage — the
+pipeline reports the problem instead of hiding it.
 
 ```bash
 .venv/Scripts/python -m unittest discover -s tests -t . -v

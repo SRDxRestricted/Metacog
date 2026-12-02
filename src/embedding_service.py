@@ -27,6 +27,13 @@ Design notes
   produce a meaningless vector (the model still returns 384 numbers), so it
   raises instead. A wrong type raises ``TypeError`` naming the index, so a
   caller passing page text instead of chunks finds out immediately.
+* **Token limits are checked, not truncated.** ``all-MiniLM-L6-v2`` reads at
+  most 256 tokens and silently drops the rest, so every chunk and query is
+  measured with the model's own tokenizer *before* it is encoded. One over
+  the limit raises :class:`TokenLimitExceeded` naming its ``chunk_id``, token
+  count and the limit, and nothing is encoded, so no vector ever describes
+  text the model did not read. Chunk geometry is left alone: the fix is a
+  smaller :class:`~src.chunking.ChunkingConfig`, not a silent edit here.
 * **Output order is input order.** ``encode`` preserves order and results are
   zipped back onto the source chunks, so ``vectors[i]`` always belongs to
   ``chunks[i]``.
@@ -64,6 +71,7 @@ __all__ = [
     "Embedding",
     "EmbeddedChunk",
     "EmbeddingService",
+    "TokenLimitExceeded",
     "cosine_similarity",
     "embed_chunks",
     "embed_query",
@@ -81,6 +89,34 @@ Embedding: TypeAlias = tuple[float, ...]
 
 #: The CPU runs everything here; ``EMBEDDING_DEVICE`` in ``.env`` is the knob.
 DEFAULT_DEVICE = "cpu"
+
+
+class TokenLimitExceeded(ValueError):
+    """A text the model would silently cut short, so it is rejected instead.
+
+    Carries the facts (:attr:`label`, :attr:`token_count`, :attr:`max_tokens`)
+    so a caller can report which chunk is too large without parsing the
+    message. It is still a ``ValueError``, so existing handlers keep working.
+    """
+
+    def __init__(
+        self,
+        *,
+        label: str,
+        token_count: int,
+        max_tokens: int,
+        model_name: str = EMBEDDING_MODEL_NAME,
+    ) -> None:
+        self.label = label
+        self.token_count = token_count
+        self.max_tokens = max_tokens
+        self.model_name = model_name
+        super().__init__(
+            f"{label} is {token_count} tokens, but {model_name} reads at most "
+            f"{max_tokens}; the remaining {token_count - max_tokens} would be "
+            f"silently dropped, so it is rejected instead of truncated. "
+            f"Shorten the text and embed it again."
+        )
 
 
 # --------------------------------------------------------------------------- #
@@ -251,7 +287,7 @@ class EmbeddingService:
 
     @property
     def max_seq_length(self) -> int:
-        """Maximum tokens the model reads; anything longer is truncated."""
+        """Maximum tokens the model reads; anything longer is rejected."""
         return int(self.model.max_seq_length)
 
     @property
@@ -262,18 +298,42 @@ class EmbeddingService:
     def token_length(self, text: str) -> int:
         """Token count of ``text``, including the special tokens.
 
-        Compare against :attr:`max_seq_length`: a greater count means the
-        embedding silently ignores the tail of the text.
+        Compare against :attr:`max_seq_length`: a greater count would make
+        the model silently ignore the tail of the text.
         """
         if not isinstance(text, str):
             raise TypeError(f"text must be a str, got {type(text).__name__}")
         return len(self.tokenizer(text, add_special_tokens=True)["input_ids"])
 
+    def check_token_limit(self, text: str, *, label: str) -> int:
+        """Return ``text``'s token count; raise if the model would cut it.
+
+        The count comes from the model's own tokenizer and is compared with
+        the limit its ``encode`` applies (``max_seq_length``), so a text that
+        passes here is embedded in full. ``label`` names the text in the
+        error — a ``chunk_id`` for a chunk, ``"query"`` for a query.
+        """
+        count = self.token_length(text)
+        max_tokens = self.max_seq_length
+        if count > max_tokens:
+            raise TokenLimitExceeded(
+                label=label,
+                token_count=count,
+                max_tokens=max_tokens,
+                model_name=self.model_name,
+            )
+        return count
+
     # -- embeddings --------------------------------------------------------- #
     def embed_texts(
         self, texts: Sequence[str], *, batch_size: int | None = None
     ) -> list[Embedding]:
-        """Embed raw texts in input order; ``[]`` in, ``[]`` out."""
+        """Embed raw texts in input order; ``[]`` in, ``[]`` out.
+
+        Every text is type-checked, blank-checked and measured against the
+        model's token limit before anything is encoded, so bad input fails
+        the whole call instead of leaving a partially embedded batch.
+        """
         if isinstance(texts, str):
             raise TypeError("embed_texts expects a sequence of strings, not a str")
 
@@ -288,6 +348,15 @@ class EmbeddingService:
         if not texts:
             return []
 
+        for index, text in enumerate(texts):
+            self.check_token_limit(text, label=f"text at index {index}")
+
+        return self._encode(texts, batch_size=batch_size)
+
+    def _encode(
+        self, texts: Sequence[str], *, batch_size: int | None = None
+    ) -> list[Embedding]:
+        """Encode already-validated texts; the only ``model.encode`` call."""
         vectors = self.model.encode(
             list(texts),
             batch_size=batch_size or self.batch_size,
@@ -307,17 +376,25 @@ class EmbeddingService:
 
         No document state is used: the query is embedded against the same
         model, so its vector lives in the same space as the chunk vectors.
+        A query is measured against the same token limit as a chunk and is
+        rejected rather than truncated when it is too long.
         """
         if not isinstance(query, str):
             raise TypeError(f"query must be a str, got {type(query).__name__}")
         if not query.strip():
             raise ValueError("query is blank; nothing to embed")
-        return self.embed_texts([query])[0]
+        self.check_token_limit(query, label="query")
+        return self._encode([query])[0]
 
     def embed_chunks(
         self, chunks: Sequence[Chunk], *, batch_size: int | None = None
     ) -> list[EmbeddedChunk]:
-        """Embed chunks, returning metadata-preserving results in order."""
+        """Embed chunks, returning metadata-preserving results in order.
+
+        A chunk over the model's token limit raises
+        :class:`TokenLimitExceeded` naming its ``chunk_id``; it is never
+        shortened, and no chunk in the batch is encoded before the check.
+        """
         for index, chunk in enumerate(chunks):
             if not isinstance(chunk, Chunk):
                 raise TypeError(
@@ -332,7 +409,13 @@ class EmbeddingService:
         if not chunks:
             return []
 
-        vectors = self.embed_texts(
+        # Measure every chunk before encoding any, naming the one that does
+        # not fit: an oversized chunk never reaches the model, and a batch is
+        # never left half embedded.
+        for chunk in chunks:
+            self.check_token_limit(chunk.text, label=f"chunk {chunk.chunk_id}")
+
+        vectors = self._encode(
             [chunk.text for chunk in chunks], batch_size=batch_size
         )
         return [

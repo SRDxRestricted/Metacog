@@ -21,6 +21,7 @@ from src.embedding_service import (
     EMBEDDING_MODEL_NAME,
     EmbeddedChunk,
     EmbeddingService,
+    TokenLimitExceeded,
     cosine_similarity,
 )
 
@@ -250,6 +251,112 @@ class EmptyAndInvalidInputTests(ServiceTestCase):
     def test_model_width_mismatch_raises(self) -> None:
         with self.assertRaises(ValueError):
             EmbeddingService(expected_dimension=99).dimension
+
+
+class _FakeTokenizer:
+    """Whitespace tokens plus the two special tokens MiniLM adds."""
+
+    def __call__(self, text: str, add_special_tokens: bool = True) -> dict:
+        return {"input_ids": ["[CLS]", *text.split(), "[SEP]"]}
+
+
+class _FakeModel:
+    """Stands in for the loaded model: same tokenizer and limit, cheap encode."""
+
+    max_seq_length = 256
+    tokenizer = _FakeTokenizer()
+    encode_calls = 0
+
+    def get_embedding_dimension(self) -> int:
+        return EMBEDDING_DIMENSION
+
+    def encode(self, texts, **kwargs) -> np.ndarray:
+        type(self).encode_calls += 1
+        rows = []
+        for text in texts:
+            row = np.zeros(EMBEDDING_DIMENSION, dtype=np.float32)
+            row[sum(ord(char) for char in text) % EMBEDDING_DIMENSION] = 1.0
+            rows.append(row)
+        return np.stack(rows)
+
+
+class FakeService(EmbeddingService):
+    """Token-limit tests without a download: the fake tokenizer counts."""
+
+    @property
+    def model(self) -> _FakeModel:
+        return _FakeModel()
+
+
+class TokenLimitTests(unittest.TestCase):
+    """Oversized text is rejected by name, never silently truncated."""
+
+    def setUp(self) -> None:
+        self.service = FakeService()
+        _FakeModel.encode_calls = 0
+
+    def test_chunk_over_the_limit_raises_with_its_details(self) -> None:
+        # 300 words + 2 special tokens = 302 tokens, over the 256 limit.
+        chunk = make_chunk(3, " ".join(["word"] * 300), page_number=12)
+
+        with self.assertRaises(TokenLimitExceeded) as caught:
+            self.service.embed_chunks([chunk])
+
+        error = caught.exception
+        self.assertIsInstance(error, ValueError)
+        self.assertEqual(error.label, f"chunk {chunk.chunk_id}")
+        self.assertEqual(error.token_count, 302)
+        self.assertEqual(error.max_tokens, 256)
+        self.assertIn(chunk.chunk_id, str(error))  # "handbook:12:3"
+        self.assertIn("302", str(error))
+        self.assertIn("256", str(error))
+
+    def test_oversized_chunk_stops_the_batch_before_anything_is_encoded(self) -> None:
+        chunks = [
+            make_chunk(1, "A short and valid chunk."),
+            make_chunk(2, " ".join(["word"] * 300)),
+        ]
+
+        with self.assertRaises(TokenLimitExceeded):
+            self.service.embed_chunks(chunks)
+
+        # Nothing reached the model, so the batch is not half embedded.
+        self.assertEqual(_FakeModel.encode_calls, 0)
+
+    def test_chunk_at_exactly_the_limit_is_accepted(self) -> None:
+        # 254 words + 2 special tokens = 256, the limit itself.
+        chunk = make_chunk(1, " ".join(["word"] * 254))
+
+        embedded = self.service.embed_chunks([chunk])
+
+        self.assertEqual(len(embedded), 1)
+        self.assertEqual(len(embedded[0].embedding), EMBEDDING_DIMENSION)
+        self.assertEqual(embedded[0].chunk_id, chunk.chunk_id)
+
+    def test_token_count_comes_from_the_model_tokenizer(self) -> None:
+        self.assertEqual(self.service.token_length("one two three"), 5)
+        self.assertEqual(
+            self.service.check_token_limit("one two", label="chunk x:1:1"), 4
+        )
+
+    def test_oversized_query_is_rejected_as_a_query(self) -> None:
+        with self.assertRaises(TokenLimitExceeded) as caught:
+            self.service.embed_query(" ".join(["word"] * 300))
+
+        self.assertEqual(caught.exception.label, "query")
+        self.assertEqual(caught.exception.token_count, 302)
+
+    def test_valid_query_is_still_embedded(self) -> None:
+        vector = self.service.embed_query("what is a corpus")
+
+        self.assertEqual(len(vector), EMBEDDING_DIMENSION)
+
+    def test_oversized_raw_text_is_rejected_naming_its_index(self) -> None:
+        with self.assertRaises(TokenLimitExceeded) as caught:
+            self.service.embed_texts(["fine", " ".join(["word"] * 300)])
+
+        self.assertEqual(caught.exception.label, "text at index 1")
+        self.assertEqual(_FakeModel.encode_calls, 0)
 
 
 class ModelReuseTests(unittest.TestCase):

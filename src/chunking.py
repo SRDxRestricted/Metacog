@@ -53,12 +53,29 @@ from pydantic import BaseModel, Field, computed_field, model_validator
 
 from src.pdf_extractor import PageText, PdfDocument
 
-__all__ = ["ChunkingConfig", "Chunk", "TextChunker", "chunk_document"]
+__all__ = [
+    "DEFAULT_CHUNK_OVERLAP",
+    "DEFAULT_CHUNK_SIZE",
+    "ChunkingConfig",
+    "Chunk",
+    "TextChunker",
+    "chunk_document",
+]
 
 
 # --------------------------------------------------------------------------- #
 # Configuration
 # --------------------------------------------------------------------------- #
+#: Default character window of one chunk — the single source of truth.
+#: ``.env.example``'s ``CHUNK_SIZE`` mirrors it (see
+#: ``tests/test_config_consistency.py``), so the two cannot drift apart.
+DEFAULT_CHUNK_SIZE = 1000
+
+#: Default number of characters repeated between chunks, matching
+#: ``ChunkOverlap`` in ``.env.example``.
+DEFAULT_CHUNK_OVERLAP = 150
+
+
 class ChunkingConfig(BaseModel):
     """Tunable chunk geometry.
 
@@ -66,17 +83,20 @@ class ChunkingConfig(BaseModel):
     or sentence boundary arrives early, but never longer. ``overlap`` repeats
     the tail of a chunk at the start of the next one so a sentence split across
     a boundary is still fully visible to the retriever.
+
+    The field defaults are :data:`DEFAULT_CHUNK_SIZE` and
+    :data:`DEFAULT_CHUNK_OVERLAP`, which are what ``.env.example`` documents.
     """
 
     model_config = {"frozen": True}
 
     chunk_size: int = Field(
-        1000,
+        DEFAULT_CHUNK_SIZE,
         ge=1,
         description="Maximum characters per chunk.",
     )
     overlap: int = Field(
-        150,
+        DEFAULT_CHUNK_OVERLAP,
         ge=0,
         description="Maximum characters repeated from the end of the previous "
         "chunk at the start of the next one.",
