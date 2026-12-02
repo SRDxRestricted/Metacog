@@ -201,6 +201,86 @@ pipeline reports the problem instead of hiding it.
 .venv/Scripts/python -m unittest discover -s tests -t . -v
 ```
 
+## Vector storage (stage 4)
+
+`src/vector_store.py` persists `EmbeddedChunk` objects in PostgreSQL through
+pgvector. It stores vectors and returns them; semantic search, hybrid
+retrieval, reranking and generation are still out of scope.
+
+### Schema
+
+One row per chunk in `chunks`:
+
+| Column | Type | Notes |
+| --- | --- | --- |
+| `id` | `bigserial` | surrogate primary key |
+| `chunk_id` | `varchar(255)` | natural key, `UNIQUE`; `document_id:page:index` |
+| `document_id` | `varchar(255)` | source document |
+| `page_number` | `integer` | check `>= 1` |
+| `chunk_index` | `integer` | check `>= 1`, 1-based across the document |
+| `chunk_text` | `text` | the chunk itself |
+| `char_start`, `char_end` | `integer` | offsets into the page text; check `char_end > char_start` |
+| `embedding` | `vector(384)` | MiniLM vector; the width is enforced by PostgreSQL |
+| `created_at` | `timestamptz` | defaults to `now()` |
+
+Indexes: the unique `chunk_id` constraint, `document_id`, the composite
+`(document_id, page_number, chunk_index)` for ordered reads, and an HNSW index
+on `embedding` with `vector_cosine_ops` (built now, on the empty table) for the
+cosine search the next stage needs. Check constraints reject blank text and
+impossible page/index/offset values, so every stored row can be rebuilt as a
+valid `Chunk`.
+
+### Setup and migrations
+
+```bash
+# 1. A database with pgvector. The image below bundles the extension:
+docker run -d --name metacog-pg \
+  -e POSTGRES_USER=metacog -e POSTGRES_PASSWORD=metacog -e POSTGRES_DB=metacog \
+  -p 5432:5432 pgvector/pgvector:pg18
+
+# 2. Point DATABASE_URL at it (see .env.example; nothing is hardcoded):
+#    DATABASE_URL=postgresql+psycopg://metacog:metacog@localhost:5432/metacog
+
+# 3. Create the extension, table and indexes
+.venv/Scripts/python -m alembic upgrade head
+```
+
+`alembic/env.py` takes the URL from `DATABASE_URL` (loading `.env` if present),
+so `alembic.ini` holds no credentials. `alembic downgrade base` removes the
+table but keeps the `vector` extension, since dropping an extension is a
+database-wide change.
+
+### Usage
+
+```python
+from src.database import create_db_engine
+from src.vector_store import VectorStore
+
+store = VectorStore(create_db_engine())
+written = store.insert_chunks(embedded, batch_size=100)   # duplicates skipped
+print(store.count_chunks(document_id="sample"))
+
+chunk = store.get_chunk("sample:12:7")
+rows = store.get_chunks(document_id="sample", limit=50, offset=0)
+```
+
+Re-inserting an existing chunk is a no-op (`ON CONFLICT (chunk_id) DO NOTHING`)
+and returns the number of rows actually written, so ingestion is idempotent.
+Pass `on_conflict="error"` to get `DuplicateChunkError` instead, with the whole
+batch rolled back.
+
+### Storage tests
+
+The storage tests use a real pgvector database from `TEST_DATABASE_URL` and are
+skipped without one; they never touch the database named by `DATABASE_URL`.
+They drop and recreate the `chunks` table, so point them at a throwaway
+database:
+
+```bash
+TEST_DATABASE_URL=postgresql+psycopg://metacog:metacog@localhost:5432/metacog_test \
+  .venv/Scripts/python -m unittest discover -s tests -t . -v
+```
+
 ## What gets installed
 
 | Area | Packages |
@@ -245,5 +325,8 @@ scripts/verify_env.py installation / import verification
 src/pdf_extractor.py  PDF → per-page text (pipeline stage 1)
 src/chunking.py       per-page text → cited chunks (pipeline stage 2)
 src/embedding_service.py  chunks → 384-dim vectors (pipeline stage 3)
-tests/                unittest suite for all three stages
+src/database.py       chunks table + engine/session config (stage 4)
+src/vector_store.py   insert/read embedded chunks in PostgreSQL (stage 4)
+alembic/              migrations (DATABASE_URL comes from the environment)
+tests/                unittest suite for all four stages
 ```
