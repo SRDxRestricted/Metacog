@@ -1,1 +1,178 @@
 # Metacog
+
+Metacog AI module — a local RAG / LLM development environment (PDF/DOCX ingestion,
+sentence-transformer embeddings, BM25 hybrid retrieval, FastAPI service, Postgres +
+pgvector persistence).
+
+Everything here runs **CPU-only**. No CUDA or GPU-specific PyTorch build is
+installed; GPU wheels should only be added after CUDA compatibility is verified
+on the target machine.
+
+## Requirements
+
+- Python **3.11** (venv created with CPython 3.11.15)
+- [uv](https://docs.astral.sh/uv/) for fast installs (`pip` works too)
+- Optional: PostgreSQL 15+ with the `vector` extension for the DB layer
+  (SQLite works for local experiments)
+
+## Setup
+
+The virtual environment lives in `.venv/` and is intentionally git-ignored.
+
+```bash
+# 1. Get Python 3.11 and create the venv (skip if .venv already exists)
+uv python install 3.11
+uv venv --python 3.11 .venv
+
+# 2. Install the pinned, CPU-only dependencies
+uv pip install -r requirements.txt
+
+# 3. Create your local environment file
+cp .env.example .env      # then edit .env
+```
+
+Using the venv's own pip instead of uv also works:
+
+```bash
+.venv/Scripts/python -m pip install --upgrade pip
+.venv/Scripts/python -m pip install -r requirements.txt
+```
+
+## Activate the environment
+
+| Shell | Command |
+| --- | --- |
+| Git Bash / macOS / Linux | `source .venv/Scripts/activate` (macOS/Linux: `source .venv/bin/activate`) |
+| cmd.exe | `.venv\Scripts\activate.bat` |
+| PowerShell | `.venv\Scripts\Activate.ps1` |
+
+Leave it with `deactivate`.
+
+You do not have to activate anything — calling the interpreter directly is fine:
+
+```bash
+.venv/Scripts/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
+```
+
+## Verify the install
+
+```bash
+.venv/Scripts/python scripts/verify_env.py
+uv pip check          # reports broken/incompatible dependency pins
+```
+
+`scripts/verify_env.py` imports all 17 packages and runs offline smoke tests
+(PDF/DOCX round-trip, BM25 ranking, torch tensor math, cosine similarity,
+pgvector type, SQLAlchemy DDL compile, FastAPI request, dotenv parsing). It
+never downloads a model — the first real embedding call fetches
+`EMBEDDING_MODEL` from the Hugging Face Hub into `HF_HOME`.
+
+## PDF text extraction
+
+`src/pdf_extractor.py` is stage 1 of the pipeline: it turns a PDF into
+structured, page-numbered text and stops there (no chunking, embeddings, DB or
+LLM work).
+
+```python
+from src.pdf_extractor import extract_pdf, PdfExtractionError
+
+try:
+    doc = extract_pdf("data/handbook.pdf")
+except PdfExtractionError as exc:      # missing, corrupt, empty or encrypted
+    print("cannot ingest:", exc)
+else:
+    for page in doc.pages:
+        print(page.page_number, page.char_count)   # page numbers are 1-based
+    if doc.pages_needing_ocr:
+        print("OCR may be required for pages:", doc.pages_needing_ocr)
+```
+
+Errors: `PdfNotFoundError`, `InvalidPdfError`, `EmptyPdfError`,
+`EncryptedPdfError`, all subclasses of `PdfExtractionError`.
+
+```bash
+.venv/Scripts/python -m unittest discover -s tests -t . -v
+```
+
+## Text chunking
+
+`src/chunking.py` is stage 2: it turns a `PdfDocument` into ordered `Chunk`
+objects. No embeddings, database or LLM work happens here.
+
+```python
+from src.chunking import ChunkingConfig, TextChunker
+from src.pdf_extractor import extract_pdf
+
+doc = extract_pdf("data/handbook.pdf")
+chunker = TextChunker(ChunkingConfig(chunk_size=800, overlap=150))
+chunks = chunker.chunk_document(doc)          # document_id defaults to the file stem
+
+print(chunks[0].chunk_id, chunks[0].page_number)   # handbook:1:1 1
+print(chunks[0].text[:80])
+```
+
+How it splits:
+
+- **One page at a time**, so a chunk never spans a page break and its
+  `page_number` is unambiguous for citations.
+- **Strongest boundary first**: paragraph break, sentence end, word boundary,
+  and only then a hard cut (for a token longer than the window). A weaker
+  boundary is used only when no stronger one fits in the window.
+- **Minimum fill** of half the chunk size keeps paragraphs from being emitted
+  as fragments.
+- **Overlap** repeats at most `overlap` characters of the previous chunk, then
+  snaps forward to the next whole word. Every chunk still ends past the
+  previous one, so no chunk is only repeated overlap.
+- **Provenance**: `chunk.text` is exactly
+  `doc.pages[chunk.page_number - 1].text[chunk.char_start:chunk.char_end]`
+  after stripping, so a citation can be verified character for character;
+  `chunk_index` is 1-based across the document and `chunk_id` is
+  `document_id:page_number:chunk_index`.
+- Blank or scanned pages contribute no chunks; they are already reported by
+  `document.pages_needing_ocr`.
+
+## What gets installed
+
+| Area | Packages |
+| --- | --- |
+| Documents | `pymupdf` (PDF), `python-docx` |
+| Embeddings / ML | `sentence-transformers`, `torch` (CPU), `scikit-learn` |
+| LLM | `transformers`, `accelerate`, `huggingface-hub` |
+| Retrieval | `rank-bm25` |
+| API | `fastapi`, `uvicorn`, `pydantic` |
+| Database | `sqlalchemy`, `psycopg[binary]`, `pgvector`, `alembic` |
+| Config | `python-dotenv` |
+
+Notes:
+
+- `pymupdf` is pinned to the 1.x line: 2.x pulls in `pymupdf4llm` and
+  `pymupdf-layout`, which this module does not need.
+- `torch` is resolved from `https://download.pytorch.org/whl/cpu`, so the
+  install stays small and portable.
+
+## PostgreSQL / pgvector (optional)
+
+```sql
+CREATE EXTENSION IF NOT EXISTS vector;
+```
+
+Then point `DATABASE_URL` in `.env` at the database and run migrations with
+Alembic once the migration environment exists:
+
+```bash
+.venv/Scripts/python -m alembic revision --autogenerate -m "initial schema"
+.venv/Scripts/python -m alembic upgrade head
+```
+
+## Layout
+
+```
+.venv/                local virtual environment (ignored)
+requirements.txt      pinned CPU-only dependency set
+.env.example          documented environment template
+.env                  your local secrets (ignored)
+scripts/verify_env.py installation / import verification
+src/pdf_extractor.py  PDF → per-page text (pipeline stage 1)
+src/chunking.py       per-page text → cited chunks (pipeline stage 2)
+tests/                unittest suite for the extractor and chunker
+```

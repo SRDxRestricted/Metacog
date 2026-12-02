@@ -1,0 +1,55 @@
+# Environments
+.venv/
+venv/
+env/
+.python-version
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+.eggs/
+build/
+dist/
+wheels/
+pip-wheel-metadata/
+
+# Testing / tooling caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# Environment files (never commit real secrets)
+.env
+.env.*
+!.env.example
+
+# Local RAG data & model caches
+data/
+corpus/
+uploads/
+*.pdf
+*.docx
+!docs/**/*.docx
+*.faiss
+*.index
+*.sqlite3
+*.db
+.cache/
+models/
+huggingface/
+
+# Logs
+*.log
+logs/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
