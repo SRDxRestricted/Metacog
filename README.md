@@ -131,6 +131,62 @@ How it splits:
 - Blank or scanned pages contribute no chunks; they are already reported by
   `document.pages_needing_ocr`.
 
+## Embeddings
+
+`src/embedding_service.py` is stage 3: it turns `Chunk` objects into
+384-dimensional vectors with `sentence-transformers/all-MiniLM-L6-v2`, and embeds
+queries in the same space. No storage, retrieval or LLM work happens here.
+
+```python
+from src.embedding_service import cosine_similarity, embed_chunks, embed_query
+
+embedded = embed_chunks(chunks)       # first call downloads the model (~90 MB)
+print(embedded[0].chunk_id, embedded[0].page_number)   # handbook:1:1 1
+print(len(embedded[0].embedding))                      # 384
+
+query = embed_query("what is a corpus")
+best = max(embedded, key=lambda item: cosine_similarity(query, item.embedding))
+print(best.chunk_id, best.chunk.text[:60])
+```
+
+How it works:
+
+- **One model per `(model_name, device)`**, cached behind a lock and loaded
+  lazily, so a second service object (or a second request) reuses the same
+  ~90 MB of weights instead of loading its own.
+- **Metadata is carried, not rebuilt**: `EmbeddedChunk` holds the source `Chunk`,
+  so `document_id`, `page_number`, `chunk_index`, `char_start`/`char_end` and
+  `chunk_id` travel with the vector unchanged.
+- **Vectors are unit length** (`normalize=True`), so cosine similarity is the dot
+  product — which is also what a pgvector cosine index expects later.
+- **Blank or wrongly typed input raises** (`ValueError` / `TypeError`) instead of
+  producing 384 meaningless numbers; `embed_chunks([])` returns `[]`.
+- **Queries are embedded independently**, with no document state involved, so
+  they land in the same vector space as the chunks.
+- `service.max_seq_length` and `service.token_length(text)` let you check
+  truncation before trusting a vector.
+
+### Token truncation limit
+
+`all-MiniLM-L6-v2` reads at most **256 tokens** per input and **silently
+truncates anything longer**. On `data/sample.pdf` the corpus averages ~0.26
+tokens per character, but dense maths/prose sections reach ~0.59:
+
+| `chunk_size` / `overlap` | chunks | avg tokens | max tokens | over 256 |
+| --- | --- | --- | --- | --- |
+| 1000 / 150 (code default) | 132 | 213 | 534 | 25 (18.9%) |
+| 800 / 120 (`.env`) | 171 | 168 | 430 | 12 (7.0%) |
+| 500 / 100 | 287 | 109 | 254 | 0 (0%) |
+
+Character sizes above roughly 500 therefore lose the tail of the longest chunks.
+500/100 stays under the limit on this corpus, but with only a 2-token margin —
+measure your own corpus before relying on a size. Truncation is silent, so
+character-based sizing is the main limitation of this stage.
+
+```bash
+.venv/Scripts/python -m unittest discover -s tests -t . -v
+```
+
 ## What gets installed
 
 | Area | Packages |
@@ -174,5 +230,6 @@ requirements.txt      pinned CPU-only dependency set
 scripts/verify_env.py installation / import verification
 src/pdf_extractor.py  PDF → per-page text (pipeline stage 1)
 src/chunking.py       per-page text → cited chunks (pipeline stage 2)
-tests/                unittest suite for the extractor and chunker
+src/embedding_service.py  chunks → 384-dim vectors (pipeline stage 3)
+tests/                unittest suite for all three stages
 ```
