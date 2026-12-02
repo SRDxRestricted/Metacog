@@ -137,9 +137,16 @@ class QueryEmbedder(Protocol):
 class RetrievedChunk(BaseModel):
     """One search hit: the chunk's citation metadata and its relevance.
 
-    ``similarity`` is cosine similarity in ``[-1, 1]`` — 1.0 for a chunk whose
-    vector is identical to the query's, 0.0 for unrelated. It is derived from
-    pgvector's ``<=>`` distance (``1 - distance``), not stored.
+    ``similarity`` is the score the result list was ordered by, in
+    ``[-1, 1]``: cosine similarity for semantic retrieval (derived from
+    pgvector's ``<=>`` distance as ``1 - distance``, not stored), a normalized
+    text-search rank for keyword retrieval, and the reciprocal-rank-fusion
+    score for hybrid retrieval. The three are only comparable *within* one
+    list, never across methods.
+
+    The last three fields are filled in by hybrid retrieval (stage 6) to keep
+    the per-branch provenance; they stay ``None`` for a plain semantic result,
+    which is why the stage-5 API is unchanged.
     """
 
     model_config = {"frozen": True}
@@ -152,8 +159,29 @@ class RetrievedChunk(BaseModel):
         ...,
         ge=-1.0,
         le=1.0,
-        description="Cosine similarity to the query, in [-1, 1]; higher is "
-        "more relevant.",
+        description="Score this result was ordered by, in [-1, 1]; higher is "
+        "more relevant. Cosine similarity for semantic retrieval, a "
+        "normalized text-search rank for keyword retrieval, and the "
+        "reciprocal-rank-fusion score for hybrid retrieval.",
+    )
+    semantic_similarity: float | None = Field(
+        default=None,
+        ge=-1.0,
+        le=1.0,
+        description="Cosine similarity to the query when the chunk came back "
+        "from semantic search; ``None`` for a keyword-only hit.",
+    )
+    semantic_rank: int | None = Field(
+        default=None,
+        ge=1,
+        description="1-based position in the semantic result list, when the "
+        "chunk was found by it.",
+    )
+    keyword_rank: int | None = Field(
+        default=None,
+        ge=1,
+        description="1-based position in the keyword result list, when the "
+        "chunk was found by it.",
     )
 
 
@@ -211,7 +239,7 @@ class Retriever:
             TokenLimitExceeded: the query is longer than the model reads.
         """
         self._check_query(query)
-        limit = self._resolve_top_k(top_k)
+        limit = self._resolve_top_k(top_k, default=self.default_top_k)
         scope = self._check_document_id(document_id)
         vector = self._embed(query)
 
@@ -232,20 +260,24 @@ class Retriever:
             raise ValueError("query is blank; nothing to retrieve")
 
     @staticmethod
-    def _resolve_top_k(top_k: int | None) -> int:
-        """Validate ``top_k`` and apply :data:`DEFAULT_TOP_K`.
+    def _resolve_top_k(
+        top_k: int | None, *, default: int = DEFAULT_TOP_K, name: str = "top_k"
+    ) -> int:
+        """Validate ``top_k`` and apply ``default`` when it is ``None``.
 
         ``bool`` is rejected explicitly: ``True`` is an ``int`` in Python and
-        would otherwise silently become ``LIMIT 1``.
+        would otherwise silently become ``LIMIT 1``. ``default``/``name`` let
+        stage 6 reuse the same rules for its candidate count without
+        re-deriving them; the two-argument call still means "default 5".
         """
         if top_k is None:
-            return DEFAULT_TOP_K
+            return default
         if isinstance(top_k, bool) or not isinstance(top_k, int):
-            raise TypeError(f"top_k must be an int, got {type(top_k).__name__}")
+            raise TypeError(f"{name} must be an int, got {type(top_k).__name__}")
         if top_k < 1:
-            raise ValueError(f"top_k must be >= 1, got {top_k}")
+            raise ValueError(f"{name} must be >= 1, got {top_k}")
         if top_k > MAX_TOP_K:
-            raise ValueError(f"top_k must be <= {MAX_TOP_K}, got {top_k}")
+            raise ValueError(f"{name} must be <= {MAX_TOP_K}, got {top_k}")
         return top_k
 
     @staticmethod

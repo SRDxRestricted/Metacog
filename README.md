@@ -219,16 +219,22 @@ One row per chunk in `chunks`:
 | `page_number` | `integer` | check `>= 1` |
 | `chunk_index` | `integer` | check `>= 1`, 1-based across the document |
 | `chunk_text` | `text` | the chunk itself |
+| `search_vector` | `tsvector` | generated `to_tsvector('english', chunk_text)` (stage 6) |
 | `char_start`, `char_end` | `integer` | offsets into the page text; check `char_end > char_start` |
 | `embedding` | `vector(384)` | MiniLM vector; the width is enforced by PostgreSQL |
 | `created_at` | `timestamptz` | defaults to `now()` |
 
 Indexes: the unique `chunk_id` constraint, `document_id`, the composite
-`(document_id, page_number, chunk_index)` for ordered reads, and an HNSW index
-on `embedding` with `vector_cosine_ops` (built now, on the empty table) for the
-cosine search the next stage needs. Check constraints reject blank text and
-impossible page/index/offset values, so every stored row can be rebuilt as a
-valid `Chunk`.
+`(document_id, page_number, chunk_index)` for ordered reads, an HNSW index
+on `embedding` with `vector_cosine_ops` for the cosine search of stage 5, and a
+GIN index on `search_vector` for the keyword search of stage 6. Check
+constraints reject blank text and impossible page/index/offset values, so every
+stored row can be rebuilt as a valid `Chunk`.
+
+`search_vector` is a *stored generated column*: PostgreSQL derives it from
+`chunk_text`, so it cannot disagree with the text, and migration `0002` filled
+it for rows ingested before the column existed. Nothing in the application
+writes it.
 
 ### Setup and migrations
 
@@ -350,6 +356,100 @@ relevant retrieval with the real MiniLM model, similarity ordering, the
 `document_id` filtering, empty results, `top_k` limits, invalid input and
 `EXPLAIN` of the HNSW index.
 
+## Hybrid retrieval (stage 6)
+
+`src/hybrid_retriever.py` runs two searches for one question — the stage-5
+pgvector semantic search and PostgreSQL full-text keyword search — and merges
+their ranked lists with **reciprocal rank fusion**. Reranking and answer
+generation are still out of scope.
+
+```python
+from src.database import create_db_engine
+from src.hybrid_retriever import HybridRetriever, KeywordRetriever
+from src.vector_store import VectorStore
+
+store = VectorStore(create_db_engine())
+hybrid = HybridRetriever(store)
+
+for hit in hybrid.retrieve("how do neural networks learn?", top_k=5):
+    print(f"{hit.similarity:.5f}", hit.semantic_rank, hit.keyword_rank,
+          hit.chunk_id, hit.text[:60])
+
+# Keyword search on its own (ranked by ts_rank_cd, no embedding needed)
+KeywordRetriever(store).search("backpropagation", top_k=3)
+
+# Wider candidate pool, different fusion constant
+hybrid.retrieve("error code 0x1F", candidate_k=50, rrf_k=60)
+```
+
+Results are the same frozen `RetrievedChunk` as stage 5. For hybrid results
+`similarity` is the fused score; `semantic_similarity` and `semantic_rank` are
+filled in when the semantic branch found the chunk, `keyword_rank` when the
+keyword branch did (and are `None` otherwise). Plain `Retriever.retrieve()`
+still returns cosine similarity exactly as before.
+
+### Keyword side: `tsvector` + GIN
+
+```sql
+SELECT chunk_id, document_id, page_number, chunk_text,
+       ts_rank_cd(search_vector, q, 32) AS text_rank
+FROM chunks, websearch_to_tsquery(CAST('english' AS regconfig), $1) AS q
+WHERE search_vector @@ q
+ORDER BY text_rank DESC
+LIMIT $2;
+```
+
+- `search_vector` is `GENERATED ALWAYS AS (to_tsvector('english',
+  chunk_text)) STORED`, with a GIN index (`ix_chunks_search_vector_gin`), so a
+  match never scans the table and the column can never go stale.
+- `websearch_to_tsquery` parses questions safely (quoted phrases, `or`,
+  `-word`) and never raises on malformed input, unlike `to_tsquery`. The
+  `english` dictionary stems words, so "networks" matches "network". Plain
+  words are **ANDed** as in web search: "backpropagation gradients" needs both
+  terms in the chunk, while "backpropagation or gradients" matches either.
+  An empty keyword list is not an error — the semantic branch still answers,
+  and fusion simply has one list to rank.
+- `ts_rank_cd` scores cover density (matched terms close together rank
+  higher); normalization flag `32` maps it to `rank / (rank + 1)`, in
+  `[0, 1)`, which is what the returned `similarity` reports. It is **not**
+  comparable to a cosine similarity.
+- A query made only of stop words parses to an empty `tsquery` and returns
+  `[]`, rather than failing.
+
+### Fusion by rank
+
+`reciprocal_rank_fusion` takes the two lists in their own order and scores each
+chunk as `Σ 1 / (k + rank)`, with `k = 60` by default (configurable per call).
+Ranks, not scores, are used: cosine similarity and `ts_rank_cd` have unrelated
+scales, and averaging them would let one method dominate. A chunk found by both
+methods therefore outranks a chunk found by only one, and each list still
+contributes its own top hits. Ties fall back to the better rank, then
+`chunk_id`, so the order is deterministic.
+
+### Parameters and validation
+
+| Argument | Default | Bounds |
+| --- | --- | --- |
+| `top_k` | 5 | `1..100` (`MAX_TOP_K`) |
+| `candidate_k` | 20 | `1..100`, fetched from **each** branch before fusion |
+| `rrf_k` | 60 | `1..1000` (`MAX_RRF_K`) |
+| `document_id` | `None` | non-blank string; filters both branches in SQL |
+
+`candidate_k` is deliberately wider than `top_k`: a chunk that is 8th in both
+lists can still win the fusion. Both branches push `LIMIT` and the document
+filter into SQL, so a narrow scope does not pull the whole table into Python.
+Blank queries, wrong types (including `True`/`False` for counts), out-of-range
+counts and an out-of-range `rrf_k` raise before any embedding or query runs.
+
+### Hybrid tests
+
+`tests/test_hybrid_retriever.py` mixes pure tests (RRF arithmetic, tie-breaking,
+validation, SQL shape, the generated column and its GIN index) with database
+tests behind the same `TEST_DATABASE_URL` gate: keyword matching and stemming,
+stop-word queries, rank ordering, document filtering, GIN index use via
+`EXPLAIN`, fusion of disjoint and overlapping result lists, metadata
+preservation, `candidate_k`/`top_k`/`rrf_k` behaviour and one real-MiniLM run.
+
 ## What gets installed
 
 | Area | Packages |
@@ -397,6 +497,7 @@ src/embedding_service.py  chunks → 384-dim vectors (pipeline stage 3)
 src/database.py       chunks table + engine/session config (stage 4)
 src/vector_store.py   insert/read embedded chunks in PostgreSQL (stage 4)
 src/retriever.py      natural-language query → top-K chunks (stage 5)
+src/hybrid_retriever.py  semantic + keyword search fused by RRF (stage 6)
 alembic/              migrations (DATABASE_URL comes from the environment)
-tests/                unittest suite for all five stages
+tests/                unittest suite for all six stages
 ```

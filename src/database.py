@@ -26,6 +26,12 @@ Design notes
   non-negative start, ``char_end > char_start``, non-blank text). These are
   cheap and stop a hand-written row from being unreadable by
   :class:`~src.chunking.Chunk`, which validates on construction.
+* **Keyword search is a generated column, not a trigger.** ``search_vector``
+  is ``to_tsvector('english', chunk_text)`` computed by PostgreSQL (``STORED``)
+  from the text itself, so it can never drift out of date and every existing
+  row gained one when migration ``0002`` ran. A GIN index makes the ``@@``
+  match and ranking fast; the application never writes the column, and no
+  extra infrastructure (Elasticsearch, a separate search table) is needed.
 * **Alembic owns the deployed schema.** :func:`create_schema` exists for
   throwaway/test databases; production schema changes go through
   ``alembic/versions``.
@@ -49,6 +55,7 @@ from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     BigInteger,
     CheckConstraint,
+    Computed,
     DateTime,
     Index,
     Integer,
@@ -59,6 +66,7 @@ from sqlalchemy import (
     func,
     text,
 )
+from sqlalchemy.dialects.postgresql import TSVECTOR
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -70,6 +78,7 @@ __all__ = [
     "create_db_engine",
     "create_schema",
     "drop_schema",
+    "TSVECTOR_CONFIG",
     "get_database_url",
     "session_factory",
 ]
@@ -79,6 +88,12 @@ load_dotenv()
 
 #: Table holding one row per embedded chunk.
 CHUNKS_TABLE = "chunks"
+
+#: PostgreSQL text-search configuration used to index ``chunk_text``. The
+#: ``english`` dictionary stems words ("networks" matches "network") and drops
+#: stop words. It is part of ``search_vector``'s definition, so changing it
+#: means a new migration that rewrites the generated column.
+TSVECTOR_CONFIG = "english"
 
 
 class Base(DeclarativeBase):
@@ -104,6 +119,13 @@ class ChunkRecord(Base):
             "page_number",
             "chunk_index",
         ),
+        # Keyword search (stage 6): GIN answers ``search_vector @@ tsquery``
+        # without scanning the table, the same way HNSW answers <=> ordering.
+        Index(
+            "ix_chunks_search_vector_gin",
+            "search_vector",
+            postgresql_using="gin",
+        ),
         # Approximate cosine search for the retrieval stage, built now while
         # the table is empty. Vectors are unit length, so cosine == dot product.
         Index(
@@ -121,6 +143,12 @@ class ChunkRecord(Base):
     page_number: Mapped[int] = mapped_column(Integer, nullable=False)
     chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
     chunk_text: Mapped[str] = mapped_column(Text, nullable=False)
+    # Lexemes of chunk_text, maintained by PostgreSQL; never written by us.
+    search_vector: Mapped[str] = mapped_column(
+        TSVECTOR,
+        Computed(f"to_tsvector('{TSVECTOR_CONFIG}', chunk_text)", persisted=True),
+        nullable=False,
+    )
     char_start: Mapped[int] = mapped_column(Integer, nullable=False)
     char_end: Mapped[int] = mapped_column(Integer, nullable=False)
     embedding: Mapped[list[float]] = mapped_column(

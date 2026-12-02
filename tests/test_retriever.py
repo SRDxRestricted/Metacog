@@ -337,6 +337,17 @@ class RetrieverDatabaseTests(unittest.TestCase):
             8,
         )
 
+    def test_custom_default_top_k_is_used(self) -> None:
+        self._store_seeds(range(1, 9))
+        retriever = Retriever(
+            store=self.store, embedder=FixedEmbedder(unit_vector(1)),
+            default_top_k=3,
+        )
+
+        self.assertEqual(
+            len(retriever.retrieve("anything at all", document_id=self.doc)), 3
+        )
+
     def test_empty_table_returns_no_hits(self) -> None:
         results = self.retriever.retrieve(
             "anything at all", document_id=f"{self.doc}-absent"
