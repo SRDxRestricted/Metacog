@@ -281,6 +281,75 @@ TEST_DATABASE_URL=postgresql+psycopg://metacog:metacog@localhost:5432/metacog_te
   .venv/Scripts/python -m unittest discover -s tests -t . -v
 ```
 
+## Semantic retrieval (stage 5)
+
+`src/retriever.py` answers a natural-language question with the stored chunks
+whose vectors are closest to it. It reuses the stage-3 embedding model and the
+stage-4 `chunks` table; keyword search, hybrid fusion, reranking and answer
+generation are still out of scope.
+
+```python
+from src.database import create_db_engine
+from src.retriever import Retriever
+from src.vector_store import VectorStore
+
+retriever = Retriever(VectorStore(create_db_engine()))
+
+for hit in retriever.retrieve("what is a corpus?"):        # default top_k=5
+    print(f"{hit.similarity:.3f}", hit.chunk_id, hit.text[:60])
+
+# Restrict to one document (filtered in SQL, before LIMIT)
+retriever.retrieve("what is a corpus?", top_k=3, document_id="handbook")
+```
+
+Each hit is a frozen `RetrievedChunk` with `chunk_id`, `document_id`,
+`page_number`, `text` and `similarity` (cosine, `-1` to `1`, higher is closer).
+Results come back nearest first; no rows is `[]`, not an error.
+
+### How the query works
+
+```sql
+SELECT chunk_id, document_id, page_number, chunk_text,
+       embedding <=> $1 AS cosine_distance
+FROM chunks
+WHERE document_id = $2          -- only when a document_id is given
+ORDER BY embedding <=> $1        -- served by ix_chunks_embedding_hnsw
+LIMIT $3;
+```
+
+- **`<=>` is cosine distance, not similarity.** pgvector returns
+  `1 - cosine_similarity`, in `[0, 2]`: `0` identical, `1` unrelated, `2`
+  opposite. The query sorts by distance ascending and reports
+  `similarity = 1 - distance`, clamped to `[-1, 1]` for float32 rounding.
+  Since embeddings are unit length, this ranks exactly like a dot product.
+- **Top-K is `ORDER BY … LIMIT k`.** The database returns only `k` rows, so
+  nothing is ranked or sliced in Python. `top_k` defaults to 5 and is capped
+  at `MAX_TOP_K` (100); `0`, negatives, non-integers (including `True`/`False`)
+  and larger values raise.
+- **The HNSW cosine index serves the query.** `ORDER BY embedding <=> $1
+  LIMIT k` is the form `ix_chunks_embedding_hnsw` (`vector_cosine_ops`) walks
+  directly, so PostgreSQL does not scan or sort the table. A test runs
+  `EXPLAIN` on the retriever's own statement and asserts the index is used.
+- **The query vector, `LIMIT` and document id are bind parameters**, so query
+  text cannot alter the SQL and the statement is a single round trip. The
+  vector is embedded by the existing `EmbeddingService.embed_query`, which is
+  the same cached model and normalisation used at ingestion and rejects a
+  query longer than the model's 256-token limit instead of truncating it.
+- **`document_id` filtering happens in SQL, before `LIMIT`**, so asking for 5
+  hits from one document returns 5 hits from that document (pgvector
+  post-filters HNSW candidates; raise `hnsw.ef_search` or enable
+  `hnsw.iterative_scan` on a large corpus where one document is a tiny
+  fraction of the rows).
+
+### Retrieval tests
+
+The retrieval tests reuse the same `TEST_DATABASE_URL` and are skipped without
+it; the pure argument-validation and SQL-shape tests always run. They cover
+relevant retrieval with the real MiniLM model, similarity ordering, the
+`similarity` value matching `cosine_similarity` of the stored vector,
+`document_id` filtering, empty results, `top_k` limits, invalid input and
+`EXPLAIN` of the HNSW index.
+
 ## What gets installed
 
 | Area | Packages |
@@ -327,6 +396,7 @@ src/chunking.py       per-page text → cited chunks (pipeline stage 2)
 src/embedding_service.py  chunks → 384-dim vectors (pipeline stage 3)
 src/database.py       chunks table + engine/session config (stage 4)
 src/vector_store.py   insert/read embedded chunks in PostgreSQL (stage 4)
+src/retriever.py      natural-language query → top-K chunks (stage 5)
 alembic/              migrations (DATABASE_URL comes from the environment)
-tests/                unittest suite for all four stages
+tests/                unittest suite for all five stages
 ```
