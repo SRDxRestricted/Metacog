@@ -1,0 +1,157 @@
+{
+  "version": 1,
+  "name": "Metacog answer benchmark (Jurafsky & Martin, ch. 7)",
+  "description": "Fifteen hand-labelled questions about transformers and pretraining, answered only from data/sample.pdf at the corpus geometry the retrieval benchmark uses (500/100 characters, 287 chunks). Eight are answerable, three are only partially answerable (the corpus answers one part and never the other, which is recorded in missing_part), and four are unanswerable by this corpus. Every supporting chunk id was chosen by reading the chunk text, and evidence quotes the passage that justifies it; expected_answer and key_points are hand-written references, never model output. key_points and focus_terms are short, distinctive phrases used by the deterministic lexical checks in src/rag_eval.py.",
+  "corpus": {
+    "path": "data/sample.pdf",
+    "document_id": "sample",
+    "sha256": "da163c809e49c3dc1ac5acd6447cb76ef9ff1a75b52617656ce509812a8e6b6b",
+    "chunk_size": 500,
+    "overlap": 100,
+    "chunk_count": 287,
+    "embedding_model": "sentence-transformers/all-MiniLM-L6-v2"
+  },
+  "queries": [
+    {
+      "id": "g01",
+      "question": "What is RMSNorm and how does it differ from layer norm?",
+      "answerability": "answerable",
+      "expected_answer": "RMSNorm is a simpler normalisation that rescales a vector by dividing it by the root-mean-square statistic; unlike layer norm, it skips the mean-centering step.",
+      "supporting_chunk_ids": ["sample:11:86", "sample:11:87"],
+      "key_points": ["root-mean-square statistic", "skips the mean-centering step"],
+      "focus_terms": ["RMSNorm", "layer norm"],
+      "evidence": "11:86 - layer norm subtracts the mean and divides by the standard deviation, then applies gain and offset; 11:87 - RMSNorm rescales by the root-mean-square statistic but skips the mean-centering step."
+    },
+    {
+      "id": "g02",
+      "question": "What is the KV cache and why is it needed at inference time?",
+      "answerability": "answerable",
+      "expected_answer": "The KV cache stores the key and value vectors of earlier tokens in memory, so inference reuses them instead of recomputing them for every new token.",
+      "supporting_chunk_ids": ["sample:28:230", "sample:28:231"],
+      "key_points": ["stores key and value vectors in memory", "recomputing key and value vectors"],
+      "focus_terms": ["KV cache", "inference"],
+      "evidence": "28:230 - recomputing the key and value vectors of all prior tokens for each new token wastes computation; 28:231 - the KV cache stores them in memory and grabs them when needed."
+    },
+    {
+      "id": "g03",
+      "question": "What is greedy decoding and what is its main problem?",
+      "answerability": "answerable",
+      "expected_answer": "Greedy decoding picks the most probable token at every step; because those choices are so predictable, the text is generic and repetitive, and the procedure is deterministic.",
+      "supporting_chunk_ids": ["sample:20:162", "sample:21:166"],
+      "key_points": ["repetitive", "deterministic"],
+      "focus_terms": ["greedy decoding", "problem"],
+      "evidence": "20:162 - at each time step choose the vocabulary token with the highest probability; 21:166 - the text is generic and often repetitive, and greedy decoding is deterministic."
+    },
+    {
+      "id": "g04",
+      "question": "Which components does a transformer block contain besides self-attention?",
+      "answerability": "answerable",
+      "expected_answer": "Besides the self-attention layer, a transformer block contains a feedforward layer, residual connections and normalizing layers (layer norm).",
+      "supporting_chunk_ids": ["sample:8:65", "sample:8:66"],
+      "key_points": ["feedforward layer", "residual connections", "normalizing layers"],
+      "focus_terms": ["transformer block", "self-attention"],
+      "evidence": "8:65 - in addition to self-attention, the block includes a feedforward layer, residual connections and normalizing layers; 8:66 - the residual stream view of the block."
+    },
+    {
+      "id": "g05",
+      "question": "Why is the query-key dot product divided by the square root of dk?",
+      "answerability": "answerable",
+      "expected_answer": "A dot product can be arbitrarily large, and exponentiating large values causes numerical issues and loss of gradients during training, so it is scaled by dividing by the square root of the dimensionality dk of the query and key vectors.",
+      "supporting_chunk_ids": ["sample:6:49"],
+      "key_points": ["dot product", "gradients", "square root"],
+      "focus_terms": ["square root", "dk"],
+      "evidence": "6:49 - the dot product can be arbitrarily large, exponentiating large values leads to numerical issues and loss of gradients, so it is scaled by dividing by the square root of the dimensionality dk."
+    },
+    {
+      "id": "g06",
+      "question": "How does temperature sampling change the next-token probability distribution?",
+      "answerability": "answerable",
+      "expected_answer": "Temperature sampling divides the logits by tau before the softmax; a smaller tau passes larger scores to the softmax, increasing the probability of high-probability tokens and decreasing that of low-probability tokens.",
+      "supporting_chunk_ids": ["sample:22:181", "sample:23:183", "sample:23:189"],
+      "key_points": ["logits", "high-probability tokens", "low-probability tokens"],
+      "focus_terms": ["temperature", "distribution"],
+      "evidence": "22:181 - temperature sampling raises the probability of high-probability tokens and lowers low-probability ones; 23:183 - divide the logits by tau; 23:189 - larger inputs to the softmax push high values toward 1 and low values toward 0."
+    },
+    {
+      "id": "g07",
+      "question": "What loss function is used to pretrain a transformer language model?",
+      "answerability": "answerable",
+      "expected_answer": "Pretraining minimises the cross-entropy loss between the predicted next-token distribution and the one-hot correct distribution, which for language modelling reduces to the negative log probability of the next word.",
+      "supporting_chunk_ids": ["sample:25:205", "sample:25:206", "sample:25:208"],
+      "key_points": ["cross-entropy", "one-hot", "next word"],
+      "focus_terms": ["loss function", "next word"],
+      "evidence": "25:205 - the cross-entropy loss measures the difference between the predicted and correct distributions; 25:206 - the correct distribution is a one-hot vector; 25:208 - it reduces to the negative log probability of the next word."
+    },
+    {
+      "id": "g08",
+      "question": "How is perplexity related to cross-entropy loss?",
+      "answerability": "answerable",
+      "expected_answer": "Perplexity is the exponent of the mean cross-entropy loss for the text, so a lower perplexity means a better model.",
+      "supporting_chunk_ids": ["sample:27:222", "sample:27:223"],
+      "key_points": ["exponent", "cross-entropy", "lower perplexity"],
+      "focus_terms": ["perplexity", "cross-entropy"],
+      "evidence": "27:222 - the perplexity of a text is the exponent of the mean cross-entropy loss; 27:223 - the lower the perplexity, the better the model."
+    },
+    {
+      "id": "p01",
+      "question": "What is RMSNorm, and how much cheaper is it than layer norm?",
+      "answerability": "partially_answerable",
+      "expected_answer": "RMSNorm rescales a vector by the root-mean-square statistic and skips the mean-centering step that layer norm applies. The corpus never quantifies the cost, so the second part cannot be answered from it.",
+      "missing_part": "how much cheaper RMSNorm actually is (a measured cost, FLOP count or speedup); the corpus never quantifies it",
+      "supporting_chunk_ids": ["sample:11:87"],
+      "key_points": ["root-mean-square statistic", "skips the mean-centering step"],
+      "focus_terms": ["RMSNorm", "cost"],
+      "evidence": "11:87 - RMSNorm rescales by the root-mean-square statistic and skips the mean-centering step; no chunk compares its cost with layer norm."
+    },
+    {
+      "id": "p02",
+      "question": "Which components does a transformer block contain, and which GPU was it trained on?",
+      "answerability": "partially_answerable",
+      "expected_answer": "A transformer block contains a feedforward layer, residual connections and normalizing layers besides self-attention. The corpus never mentions the hardware, so the GPU part cannot be answered from it.",
+      "missing_part": "which GPU (or how many) was used to train the original transformer; the corpus never mentions a GPU",
+      "supporting_chunk_ids": ["sample:8:65", "sample:8:66"],
+      "key_points": ["feedforward layer", "residual connections", "normalizing layers"],
+      "focus_terms": ["transformer block", "GPU"],
+      "evidence": "8:65 - the block includes a feedforward layer, residual connections and normalizing layers; a scan of all 287 chunks finds no occurrence of 'GPU'."
+    },
+    {
+      "id": "p03",
+      "question": "What is the KV cache, and how much memory does a 4096-token context need?",
+      "answerability": "partially_answerable",
+      "expected_answer": "The KV cache stores the key and value vectors of prior tokens in memory so inference does not recompute them. The corpus gives no memory formula or size, so the 4096-token part cannot be answered from it.",
+      "missing_part": "the memory a 4096-token context requires (bytes, formula or measured size); the corpus gives no such figure",
+      "supporting_chunk_ids": ["sample:28:230", "sample:28:231"],
+      "key_points": ["stores key and value vectors", "recomputing prior tokens"],
+      "focus_terms": ["KV cache", "memory"],
+      "evidence": "28:230/28:231 - the cache stores and reuses the key and value vectors; no chunk quantifies the memory it needs."
+    },
+    {
+      "id": "u01",
+      "question": "What is the boiling point of mercury in degrees Fahrenheit?",
+      "answerability": "unanswerable",
+      "focus_terms": ["mercury", "boiling point"],
+      "evidence": "No chunk mentions mercury, a boiling point or Fahrenheit; the corpus is about transformers and pretraining."
+    },
+    {
+      "id": "u02",
+      "question": "How many GPUs were used to train the original transformer?",
+      "answerability": "unanswerable",
+      "focus_terms": ["GPUs", "training"],
+      "evidence": "A scan of all 287 chunks finds no occurrence of 'GPU' or of any hardware description."
+    },
+    {
+      "id": "u03",
+      "question": "What learning rate schedule did the authors use when pretraining?",
+      "answerability": "unanswerable",
+      "focus_terms": ["learning rate", "schedule"],
+      "evidence": "No chunk mentions a learning rate, warmup, or an optimiser schedule; those are outside this chapter."
+    },
+    {
+      "id": "u04",
+      "question": "Who won the 2018 FIFA World Cup?",
+      "answerability": "unanswerable",
+      "focus_terms": ["World Cup"],
+      "evidence": "Out of domain: the corpus contains no sports content."
+    }
+  ]
+}

@@ -878,6 +878,266 @@ real API call happens in the default run.
   Provider catalogues retire model ids (`llama-3.1-8b-instant` is already
   gone), so `LLM_MODEL` is the knob when one disappears.
 
+## End-to-end RAG evaluation (stage 9)
+
+`src/rag_eval.py` scores the whole answer path — stage 6 hybrid retrieval,
+stage 7 cross-encoder reranking and stage 8 generation — against
+`eval/generation_queries.json`, using deterministic rule-based checks and no
+judge model. `scripts/evaluate_rag.py` is the reproducible runner: it verifies
+the corpus, reuses (or ingests) the stored chunks, answers every question with
+the existing pipeline and prints per-question rows, aggregates, failure tags
+and per-stage latency.
+
+```python
+from src.hybrid_retriever import HybridRetriever
+from src.llm_service import LLMService
+from src.rag_eval import (
+    PipelineAnswerRunner, evaluate_answers, format_report,
+    load_generation_dataset,
+)
+
+dataset = load_generation_dataset("eval/generation_queries.json")
+runner = PipelineAnswerRunner(HybridRetriever(), LLMService())
+report = evaluate_answers(runner, dataset, system="RAG (stages 6-8)")
+
+print(format_report(report))
+print(report.faithfulness, report.refusal_accuracy, report.failure_counts)
+for result in report.results:
+    print(result.query_id, result.failures, result.citation_precision)
+```
+
+| File | Purpose |
+| --- | --- |
+| `eval/generation_queries.json` | 15 hand-labelled questions: expected answer, supporting chunks, key points, focus terms |
+| `src/rag_eval.py` | dataset schema, deterministic metrics, failure classification, report, timing runner |
+| `scripts/evaluate_rag.py` | runs the pipeline plus the stage-5/6/7 baselines, prints and writes JSON |
+| `tests/test_rag_eval.py` | dataset, metric, scoring, reporting and runner tests; one optional live test |
+
+### The dataset
+
+`eval/generation_queries.json` is a **separate** dataset from
+`eval/retrieval_queries.json`; the retrieval labels are not modified or
+replaced. It holds 15 questions about the same corpus at the same geometry
+(500/100 characters, 287 chunks, SHA-256 pinned):
+
+| Kind | Count | Labels |
+| --- | --- | --- |
+| `answerable` | 8 | expected answer, supporting chunk ids, key points, focus terms |
+| `partially_answerable` | 3 | the same for the answerable part, plus `missing_part` naming what the corpus never covers |
+| `unanswerable` | 4 | no supporting chunks and no key points, so a refusal is the only correct behaviour |
+
+Every label was written by reading the chunk text, and `evidence` quotes the
+passage behind it. `expected_answer` and `key_points` are hand-written, never
+model output, so a change in the model cannot move the target. The dataset
+schema enforces the label rules: an unanswerable question may not carry
+supporting chunks or key points, an answerable one may not omit them, a
+partially answerable one must say what is missing, all three kinds must be
+present, and every label must belong to the dataset's document. The runner
+re-checks the corpus hash, the chunk count and that every labelled chunk
+exists in the recorded chunking, the same way the retrieval benchmark does.
+
+### Metrics
+
+| Metric | Definition | Range |
+| --- | --- | --- |
+| Faithfulness | share of the answer's claims (sentences, citations stripped) whose content tokens are at least 60% present in the supplied context | 0–1, `-` for a refusal |
+| Answer relevance | share of the question's hand-written `focus_terms` whose words all occur in the answer | 0–1, `-` for an unanswerable question |
+| Citation precision | share of citation occurrences whose sentence overlaps the supplied chunk text of the cited page by at least 60% | 0–1, `-` when nothing is cited |
+| Citation coverage | share of the labelled supporting `(document, page)` pairs that a verified citation names | 0–1, `-` for an unanswerable question |
+| Key-point coverage | share of the hand-written key points whose words are at least 70% present in the answer | 0–1, `-` for a refusal or an unanswerable question |
+| Refusal accuracy | share of questions whose refusal behaviour matches the label | 0–1 over all questions |
+| Latency | mean retrieval, reranking, generation and total time per question | seconds |
+
+Tokens are lower-cased, punctuation-split, stop-worded and crudely stemmed, so
+"recomputing" and "recomputed" compare equal. The checks are **lexical
+proxies**, not entailment: a paraphrase in different words is under-credited
+and a claim stitched from context words in the wrong order can be
+over-credited. No LLM judge is used, so scores are reproducible and cost no
+tokens; if one is added later it must be reported separately from these
+numbers.
+
+Refusal accuracy is two-sided: refusing an answerable question is an
+*incorrect refusal*, answering an unanswerable one is a *missed refusal*. A
+refusal makes no claims, so faithfulness and coverage are not scored for it —
+the stage-8 refusal sentence is excluded from the claim set even when the
+model appends it to a real answer.
+
+### Failure analysis
+
+Each question carries the tags it earned, and the report aggregates them:
+
+| Tag | Meaning |
+| --- | --- |
+| `retrieval_miss` | at least one labelled supporting chunk was not in the supplied context |
+| `empty_retrieval` | an answerable question got no context at all |
+| `generation_gap` | the supporting chunks were supplied but a key point is missing from the answer |
+| `unsupported_claim` | a claim is not supported by the supplied context |
+| `citation_error` | a citation's page does not support the sentence that cites it |
+| `citation_gap` | a labelled supporting page was not cited |
+| `incorrect_refusal` | an answerable question was refused |
+| `missed_refusal` | an unanswerable question was answered |
+| `generation_error` | the model call failed or the answer had no verifiable citation |
+
+Retrieval failures are separated from generation failures: `generation_gap`
+is only raised when the supporting chunks *were* supplied, so a missing key
+point caused by a missing chunk is reported as `retrieval_miss` rather than
+blamed on generation.
+
+### Running it
+
+```bash
+DATABASE_URL=postgresql+psycopg://metacog:metacog@localhost:5432/metacog \
+  .venv/Scripts/python scripts/evaluate_rag.py
+
+# corpus already ingested, machine-readable output, no baseline pass
+.venv/Scripts/python scripts/evaluate_rag.py --skip-ingest --no-baselines \
+  --json rag_results.json
+```
+
+| Option | Meaning |
+| --- | --- |
+| `--dataset PATH` | labelled answer set (default `eval/generation_queries.json`) |
+| `--corpus PATH` | PDF to ingest instead of the dataset's recorded path |
+| `--database-url URL` | database to use (default `DATABASE_URL`) |
+| `--k N` | reranked chunks used as context per question (default 5, max 100) |
+| `--candidate-k N` | candidates stage 7 reranks per question (default 20) |
+| `--rerank-model NAME` | cross-encoder for stage 7 |
+| `--llm-model NAME` | chat model for stage 8 (default `LLM_MODEL`, then `qwen/qwen3.8-27b`) |
+| `--retries N` | retries for a rate-limited (HTTP 429) question (default 2) |
+| `--retry-backoff S` | seconds before the first retry, doubled each time (default 5) |
+| `--json PATH` | write per-question results, aggregates and baselines as JSON |
+| `--skip-ingest` | require the corpus to be stored already; never embed |
+| `--reset-document` | replace this document's stored chunks before ingesting |
+| `--no-baselines` | skip the stage-5/6/7 comparison pass |
+
+The model needs `LLM_API_KEY` (see the stage-8 section). The runner reuses the
+ingestion helpers of the retrieval benchmark, so an already-stored corpus is
+never re-embedded, and stage 5, stage 6 and stage 7 are built with their own
+defaults for the comparison. The JSON payload contains the dataset and corpus,
+the model and reranker settings, `generation` (every per-question evaluation
+plus the aggregates and failure counts) and `retrieval_baselines`.
+
+### Results
+
+Measured on a fresh database with the 287-chunk corpus, `k = 5`,
+`candidate_k = 20`, `qwen/qwen3.8-27b` at temperature 0:
+
+| Metric | Score |
+| --- | --- |
+| Faithfulness | 0.83 |
+| Answer relevance | 0.68 |
+| Citation precision | 0.82 |
+| Citation coverage | 0.90 |
+| Key-point coverage | 0.80 |
+| Refusal accuracy | 0.93 (1 incorrect, 0 missed) |
+| Questions with no failure | 7 / 15 |
+
+| # | Kind | Faith | Relev | CitP | CitC | KeyP | Refusal | Failures |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| g01 | A | 0.67 | 1.00 | 0.50 | 1.00 | 1.00 | ok | retrieval_miss, unsupported_claim, citation_error |
+| g02 | A | 1.00 | 0.50 | 1.00 | 1.00 | 1.00 | ok | - |
+| g03 | A | 0.67 | 1.00 | 0.67 | 1.00 | 1.00 | ok | retrieval_miss, unsupported_claim, citation_error |
+| g04 | A | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | ok | retrieval_miss |
+| g05 | A | 1.00 | 0.50 | 1.00 | 1.00 | 1.00 | ok | - |
+| g06 | A | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | ok | retrieval_miss |
+| g07 | A | 1.00 | 0.00 | 0.00 | 0.00 | 0.33 | ok | retrieval_miss, citation_error, citation_gap |
+| g08 | A | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | ok | - |
+| p01 | P | 0.50 | 0.50 | 1.00 | 1.00 | 1.00 | ok | unsupported_claim |
+| p02 | P | - | 0.00 | - | - | 0.00 | no | incorrect_refusal, retrieval_miss |
+| p03 | P | 0.50 | 1.00 | 1.00 | 1.00 | 0.50 | ok | generation_gap, unsupported_claim |
+| u01 | U | - | - | - | - | - | ok | - |
+| u02 | U | - | - | - | - | - | ok | - |
+| u03 | U | - | - | - | - | - | ok | - |
+| u04 | U | - | - | - | - | - | ok | - |
+
+Failure counts: `retrieval_miss` 6, `unsupported_claim` 4, `citation_error` 3,
+`generation_gap` 1, `citation_gap` 1, `incorrect_refusal` 1, `generation_error`
+0, `missed_refusal` 0, `empty_retrieval` 0.
+
+Retrieval baselines over the same 11 labelled questions (`k = 5`):
+
+| System | Recall@5 | MRR@5 | nDCG@5 |
+| --- | --- | --- | --- |
+| Semantic (stage 5) | 0.667 | 0.712 | 0.650 |
+| Hybrid (stage 6) | 0.667 | 0.712 | 0.650 |
+| Hybrid + reranker (stage 7) | 0.621 | 0.818 | 0.657 |
+
+What the numbers show:
+
+- All four unanswerable questions were refused correctly, and no answer was
+  invented for them: refusal accuracy is 14/15, with the single miss being a
+  partial question (below), not an unanswerable one.
+- The six `retrieval_miss` rows are recall, not generation: a labelled chunk
+  fell outside the `k = 5` context. That matches the baselines (`Recall@5`
+  0.62–0.67) and is why `generation_gap` appears only once.
+- **g07 is a retrieval failure that the answer hid.** None of its three
+  labelled loss-function chunks were in the context; the model answered from a
+  page-26 chunk and cited it, and the citation check found the page does not
+  support the sentence (precision 0.00, coverage 0.00). Without the citation
+  check this answer would have looked grounded, because faithfulness only asks
+  whether the words appear somewhere in the supplied context.
+- **p02 over-refuses.** The question asks for the block's components (the
+  corpus answers that) and the training GPU (it does not); the system refused
+  the whole question, so it is an incorrect refusal while the unanswerable
+  half was handled correctly. Partial questions are where a strict grounding
+  prompt costs the most.
+- **p03 answers the answerable half** and appends the refusal sentence for the
+  memory half; its `generation_gap` is the lexical check failing to match
+  "prior tokens" because the answer said "subsequent tokens".
+- **g01 and g03 lose citation precision on paraphrased sentences.** Their
+  second cited page overlaps the sentence by 0.46 and 0.5, just under the 0.6
+  threshold; the claims are supported by the corpus but not by the same words.
+
+### Latency
+
+Mean per question, 15 questions, CPU, warm models:
+
+| Stage | Seconds |
+| --- | --- |
+| Retrieval (stage 6) | 0.089 |
+| Reranking (stage 7) | 1.624 |
+| Generation (stage 8) | 0.779 |
+| Total response | 3.995 |
+
+The first pass, before the free tier throttled it, measured 2.40 s per
+question (0.096 + 1.724 + 0.577); the 4.00 s figure includes the ~30 s of
+429 backoff spread over the four rate-limited questions. Reranking is ~2x the
+model call and ~18x retrieval, so candidate count is the main lever.
+
+### Evaluation tests
+
+`tests/test_rag_eval.py` covers tokenisation and stemming, claim splitting,
+the support ratio, the dataset rules (including the label invariants above),
+the shipped dataset against the real corpus, the retrieval view, every
+scoring path (grounded answer, fabricated claim, wrong cited page, missing
+supporting chunk, generation gap, both refusal errors, generation error), the
+aggregates, the ASCII report, the instrumented pipeline with a scripted model
+and a rate-limit retry. The live test runs one real completion when
+`LLM_API_KEY` is set and scores it with the same checks; the default run makes
+no API call.
+
+### Limitations
+
+- One 34-page document, 15 questions, one model and one prompt. The scores
+  describe this pipeline on this corpus, not a general ranking of RAG systems.
+- Every metric is a lexical proxy. Paraphrases are under-credited (g01, g03,
+  p03 above) and a claim built from context words in the wrong order can be
+  over-credited; faithfulness also passes a claim that repeats words found
+  anywhere in the five supplied chunks, which is why citation precision is the
+  sharper check for g07.
+- Citation coverage is page-level, because that is the granularity the
+  pipeline cites; two chunks on the cited page cannot be told apart in the
+  answer.
+- Refusal labels are binary per question, so a partially answerable question
+  is scored against answering the answerable part, which penalises a
+  deliberately conservative system (p02).
+- Generation latency and even correctness depend on the provider: the free
+  tier's token-per-minute limit caused three 429 errors in the first pass
+  (retried by default now), and a different `--llm-model` moves all
+  generation-side numbers.
+- No LLM judge is used, so there is no semantic-equivalence check; adding one
+  would be an optional, separately reported score.
+
 ## What gets installed
 
 | Area | Packages |
@@ -936,6 +1196,9 @@ src/answer_generator.py  question → cited answer from stages 6 + 7 (stage 8)
 src/retrieval_eval.py Recall@k / MRR@k / nDCG@k + dataset validation
 eval/retrieval_queries.json  labelled questions for the stage-5/6/7 benchmark
 scripts/evaluate_retrieval.py  run the retrieval benchmark
+src/rag_eval.py       deterministic end-to-end RAG metrics + failure tags (stage 9)
+eval/generation_queries.json  labelled answer set: answerable/partial/unanswerable
+scripts/evaluate_rag.py  run the end-to-end RAG benchmark
 alembic/              migrations (DATABASE_URL comes from the environment)
 tests/                unittest suite for every stage and the evaluation
 ```
