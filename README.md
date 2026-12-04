@@ -732,6 +732,152 @@ curated best-answer set rather than exhaustive qrels, and adjacent overlapping
 chunks that restate a labelled passage are not relabelled, which makes Recall@5
 conservative. Answer generation remains out of scope.
 
+## Grounded answer generation (stage 8)
+
+`src/answer_generator.py` answers a question from the chunks the earlier
+stages find for it: stage 6 hybrid retrieval, stage 7 cross-encoder reranking,
+then the reranked chunks as the only context for the language model. The model
+itself is `src/llm_service.py` and the prompt text is `src/prompts.py`.
+Quizzes, flashcards, interview generation and the API/frontend are still out of
+scope.
+
+```python
+from src.answer_generator import RAGAnswerGenerator
+
+generator = RAGAnswerGenerator()      # stage 6 + stage 7 + the configured API
+result = generator.answer("how is layer norm computed?")
+
+print(result.answer)
+print(result.retrieval_score, result.rerank_score)      # top source's scores
+for source in result.sources:
+    print(source.rank, source.chunk_id, source.page_number,
+          source.retrieval_score, source.rerank_score, source.cited)
+
+# One document only, a wider shortlist, a lower cut-off
+generator.answer("what is a KV cache?", document_id="handbook",
+                top_k=3, candidate_k=30)
+```
+
+Stages 5, 6 and 7 are consumed, not modified: the generator calls
+`CrossEncoderReranker.retrieve` with the same `top_k`, `candidate_k` and
+`document_id`, so their measured baselines are untouched. The model sees only
+the top reranked chunks, in reranked order, each labelled with its own
+`[Source: document_id, Page: page_number]`.
+
+### What a result contains
+
+| Field | Meaning |
+| --- | --- |
+| `question` | the question that was asked |
+| `answer` | the answer with verified citations, or the refusal sentence |
+| `sources` | the chunks supplied to the model, in reranked order |
+| `sources[].chunk_id` / `document_id` / `page_number` | citation handle, unchanged from stage 7 |
+| `sources[].retrieval_score` | the stage-6 fused score (`hybrid_score`) |
+| `sources[].rerank_score` | the stage-7 cross-encoder logit |
+| `sources[].rank` | 1-based position in the supplied context |
+| `sources[].cited` | whether the answer cited this document and page |
+| `retrieval_score` / `rerank_score` | the top source's scores (`None` when nothing was found) |
+| `answered_from_context` | `False` when the model said the sources are insufficient |
+| `unverified_citations` | citations removed from the answer because no such source was supplied |
+| `model_name` | the model that wrote the answer |
+
+### Grounding and citations
+
+The system prompt (`src/prompts.py`) tells the model to answer **only** from
+the supplied sources, never from outside knowledge, and to support every
+statement with a citation copied from the source it came from. Two rules are
+enforced after the response arrives, not just requested in the prompt:
+
+- **A citation must name a supplied source.** Every
+  `[Source: <document_id>, Page: <page_number>]` in the answer is matched
+  against the chunks that were sent. One that names another document or page
+  is removed from the text and listed in `unverified_citations`; a source that
+  is cited is marked `sources[i].cited = True`.
+- **A grounded answer must cite something.** An answer that makes a claim but
+  cites none of the supplied sources raises `MissingCitationError` instead of
+  being returned as if it were grounded; an answer that is nothing but
+  unverifiable citations raises `LLMResponseError`.
+
+When the sources do not contain the answer, the model replies with exactly
+`INSUFFICIENT_CONTEXT_ANSWER` and the result carries
+`answered_from_context = False`. Empty retrieval returns the same sentence
+with `sources = ()` and **no model call** — there is no canned or fabricated
+answer anywhere in the stage.
+
+### LLM configuration
+
+`src/llm_service.py` reads everything from the environment (`.env` is loaded
+if present, real environment variables win) and never hardcodes a key:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `LLM_API_KEY` | — (required) | provider key; `GROQ_API_KEY` is accepted as a fallback |
+| `LLM_BASE_URL` | `https://api.groq.com/openai/v1` | OpenAI-compatible endpoint |
+| `LLM_MODEL` | `qwen/qwen3.8-27b` | chat model |
+| `LLM_TEMPERATURE` | `0.0` | sampling temperature, `0..2` |
+| `LLM_MAX_TOKENS` | `512` | answer length budget, `1..8192` |
+| `LLM_TIMEOUT` | `30` | seconds per request, `> 0` |
+| `LLM_USER_AGENT` | `metacog/1.0` | `User-Agent` header (Cloudflare rejects `urllib`'s default with `403` / error 1010) |
+
+```bash
+cp .env.example .env     # then set LLM_API_KEY
+```
+
+The payload and response are the OpenAI chat-completions format, so changing
+provider is `LLM_BASE_URL` + `LLM_MODEL` + a matching key, not a new client;
+`ChatTransport` is the seam for a provider with a different wire format, and
+the request uses only the standard library (`urllib`), so stage 8 adds no
+dependency. `temperature`, `max_tokens` and the transport are constructor
+arguments and can also be overridden per `generate(...)` call.
+
+### Errors
+
+| Situation | Result |
+| --- | --- |
+| no `LLM_API_KEY` | `LLMConfigError` before anything is sent |
+| network failure, timeout, non-2xx status | `LLMRequestError` with `__cause__` and `status` |
+| not JSON, no `choices[0].message.content`, blank content | `LLMResponseError` |
+| blank question, non-string argument, out-of-range counts | `ValueError` / `TypeError` before retrieval |
+| retrieval returns nothing | the refusal sentence, `sources=()`, no model call |
+| answer without a verifiable citation | `MissingCitationError` |
+| over-long query or pair | `TokenLimitExceeded` / `RerankTokenLimit` from stages 3 and 7 |
+
+No error is answered around: the stage never falls back to an invented
+answer.
+
+### Answer-generation tests
+
+`tests/test_llm_service.py` mocks the transport (missing key, env config,
+request format, invalid bodies, HTTP errors, timeouts, URL building) and
+`tests/test_answer_generator.py` scripts both the reranker and the model
+(structure, scores, prompt content, `top_k`/`candidate_k` pass-through,
+citation handling, the refusal, empty retrieval, API failures, validation).
+Neither needs the network. One optional live test runs a real completion when
+`LLM_API_KEY` (or `GROQ_API_KEY`) is set and is skipped without it, so no
+real API call happens in the default run.
+
+### Limitations
+
+- The answer is only as good as the context: q11 and q18 of the retrieval
+  benchmark have no relevant chunk among the 20 candidates, so no prompt can
+  answer them (see the stage-7 evaluation above).
+- Extractive grounding is not verified sentence by sentence, only its
+  citations: a wrong statement that correctly cites a supplied chunk is not
+  detected here. That needs an attribution metric (e.g. summarisation
+  faithfulness) and is out of scope.
+- One document, one model and one prompt; temperature `0.0` makes answers
+  repeatable in practice, but the provider may still vary them, and nothing
+  retries or caches a completion.
+- The default model is a measured choice, not a guarantee. On the same
+  prompt, `qwen/qwen3.8-27b` cited 5 of 5 answerable questions and refused
+  the out-of-corpus one, while `openai/gpt-oss-20b` (a reasoning model) spent
+  a 512-token budget on reasoning and returned empty content, and
+  `openai/gpt-oss-120b` answered without a citation. A reasoning model
+  needs `reasoning_effort=low` (or a larger `LLM_MAX_TOKENS`); a truncated
+  answer raises `LLMResponseError` rather than being returned half-written.
+  Provider catalogues retire model ids (`llama-3.1-8b-instant` is already
+  gone), so `LLM_MODEL` is the knob when one disappears.
+
 ## What gets installed
 
 | Area | Packages |
@@ -750,6 +896,9 @@ Notes:
   `pymupdf-layout`, which this module does not need.
 - `torch` is resolved from `https://download.pytorch.org/whl/cpu`, so the
   install stays small and portable.
+- `src/llm_service.py` posts one JSON request with the standard library's
+  `urllib`, so stage 8 adds no dependency; the `transformers` stack remains
+  for local experiments.
 
 ## PostgreSQL / pgvector (optional)
 
@@ -781,6 +930,9 @@ src/vector_store.py   insert/read embedded chunks in PostgreSQL (stage 4)
 src/retriever.py      natural-language query → top-K chunks (stage 5)
 src/hybrid_retriever.py  semantic + keyword search fused by RRF (stage 6)
 src/reranker.py       hybrid candidates → cross-encoder reranking (stage 7)
+src/llm_service.py     OpenAI-compatible chat completions (stage 8)
+src/prompts.py         grounded-answer prompt text and citation labels (stage 8)
+src/answer_generator.py  question → cited answer from stages 6 + 7 (stage 8)
 src/retrieval_eval.py Recall@k / MRR@k / nDCG@k + dataset validation
 eval/retrieval_queries.json  labelled questions for the stage-5/6/7 benchmark
 scripts/evaluate_retrieval.py  run the retrieval benchmark
