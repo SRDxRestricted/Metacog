@@ -1,9 +1,12 @@
-"""Run the retrieval benchmark: stage 5 semantic vs stage 6 hybrid.
+"""Run the retrieval benchmark: stage 5, stage 6 and optionally stage 7.
 
 The script is the reproducible entry point for ``eval/retrieval_queries.json``:
 it verifies the corpus and the labels, ingests the corpus at the recorded chunk
-geometry if the database does not hold it yet, runs both retrievers over the
-same questions and prints the per-question and aggregate metrics.
+geometry if the database does not hold it yet, runs every system over the same
+questions and prints the per-question and aggregate metrics. The systems are
+stage 5 semantic retrieval, stage 6 hybrid retrieval and, unless
+``--no-rerank`` is given, stage 7 hybrid retrieval reranked by a
+cross-encoder.
 
     .venv/Scripts/python scripts/evaluate_retrieval.py
 
@@ -11,8 +14,11 @@ The corpus (`data/sample.pdf`) is git-ignored, like everything under `data/`.
 If it is missing, place the PDF the dataset was labelled on (its SHA-256 is in
 the dataset) at the recorded path, or pass `--corpus` pointing at it.
 
-Nothing here changes retrieval behaviour: both systems are constructed with
-their own defaults, asked with the same `top_k` and the same document scope.
+Nothing here changes retrieval behaviour: stage 5 and stage 6 are constructed
+with their own defaults, and stage 7 wraps an unmodified stage-6 retriever, so
+all three are asked with the same `top_k` and the same document scope. The
+only stage-7 setting this script chooses is the candidate count
+(``--candidate-k``, default 20).
 """
 
 from __future__ import annotations
@@ -21,6 +27,7 @@ import argparse
 import hashlib
 import json
 import sys
+import time
 from pathlib import Path
 
 # Running a script puts scripts/ on sys.path, not the repository root.
@@ -39,7 +46,7 @@ from src.embedding_service import (  # noqa: E402
     embed_chunks,
     get_default_service,
 )
-from src.hybrid_retriever import HybridRetriever  # noqa: E402
+from src.hybrid_retriever import DEFAULT_CANDIDATE_K, HybridRetriever  # noqa: E402
 from src.pdf_extractor import PdfExtractionError, extract_pdf  # noqa: E402
 from src.retrieval_eval import (  # noqa: E402
     DEFAULT_DATASET_PATH,
@@ -50,6 +57,7 @@ from src.retrieval_eval import (  # noqa: E402
     format_report,
     load_dataset,
 )
+from src.reranker import RERANK_MODEL_NAME, CrossEncoderReranker  # noqa: E402
 from src.retriever import MAX_TOP_K, Retriever  # noqa: E402
 from src.vector_store import VectorStore  # noqa: E402
 
@@ -186,6 +194,41 @@ def _safe_url(url: str) -> str:
         return "<database URL>"
 
 
+def build_systems(
+    store: VectorStore,
+    embedder: object,
+    *,
+    rerank: bool = True,
+    rerank_model: str = RERANK_MODEL_NAME,
+    candidate_k: int = DEFAULT_CANDIDATE_K,
+) -> list[tuple[str, object]]:
+    """The systems to compare, in report order.
+
+    Stage 5 and stage 6 are built with their own defaults, exactly as in the
+    previous benchmark. Stage 7 wraps that same stage-6 object, so it consumes
+    the hybrid ranking instead of re-deriving it; nothing in either retriever
+    changes.
+    """
+    semantic = Retriever(store, embedder)
+    hybrid = HybridRetriever(store, embedder)
+    systems: list[tuple[str, object]] = [
+        ("Semantic (stage 5)", semantic),
+        ("Hybrid (stage 6)", hybrid),
+    ]
+    if rerank:
+        systems.append(
+            (
+                "Hybrid + reranker (stage 7)",
+                CrossEncoderReranker(
+                    hybrid,
+                    model_name=rerank_model,
+                    default_candidate_k=candidate_k,
+                ),
+            )
+        )
+    return systems
+
+
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Compare stage 5 semantic retrieval with stage 6 hybrid "
@@ -196,6 +239,7 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
             "  .venv/Scripts/python scripts/evaluate_retrieval.py\n"
             "  .venv/Scripts/python scripts/evaluate_retrieval.py --k 3 --json results.json\n"
             "  .venv/Scripts/python scripts/evaluate_retrieval.py --skip-ingest\n"
+            "  .venv/Scripts/python scripts/evaluate_retrieval.py --no-rerank\n"
         ),
     )
     parser.add_argument(
@@ -231,6 +275,23 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         help="require the corpus to be stored already; never embed it",
     )
     parser.add_argument(
+        "--rerank-model",
+        default=RERANK_MODEL_NAME,
+        help=f"cross-encoder for stage 7 (default: {RERANK_MODEL_NAME})",
+    )
+    parser.add_argument(
+        "--candidate-k",
+        type=int,
+        default=DEFAULT_CANDIDATE_K,
+        help="candidates stage 7 reranks per question (default: "
+        f"{DEFAULT_CANDIDATE_K})",
+    )
+    parser.add_argument(
+        "--no-rerank",
+        action="store_true",
+        help="skip stage 7; run stages 5 and 6 only",
+    )
+    parser.add_argument(
         "--reset-document",
         action="store_true",
         help="delete this document's stored chunks before ingesting",
@@ -238,6 +299,10 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if not 1 <= args.k <= MAX_TOP_K:
         parser.error(f"--k must be between 1 and {MAX_TOP_K}")
+    if not 1 <= args.candidate_k <= MAX_TOP_K:
+        parser.error(f"--candidate-k must be between 1 and {MAX_TOP_K}")
+    if not args.rerank_model.strip():
+        parser.error("--rerank-model must be a non-empty model name")
     return args
 
 
@@ -261,20 +326,21 @@ def main(argv: list[str] | None = None) -> int:
         )
 
         embedder = get_default_service()
-        reports = [
-            evaluate(
-                Retriever(store, embedder),
-                dataset,
-                system="Semantic (stage 5)",
-                k=args.k,
-            ),
-            evaluate(
-                HybridRetriever(store, embedder),
-                dataset,
-                system="Hybrid (stage 6)",
-                k=args.k,
-            ),
-        ]
+        systems = build_systems(
+            store,
+            embedder,
+            rerank=not args.no_rerank,
+            rerank_model=args.rerank_model,
+            candidate_k=args.candidate_k,
+        )
+        reports = []
+        timings: list[float] = []
+        for name, retriever in systems:
+            started = time.perf_counter()
+            reports.append(
+                evaluate(retriever, dataset, system=name, k=args.k)
+            )
+            timings.append(time.perf_counter() - started)
     except (
         DatasetError,
         PdfExtractionError,
@@ -295,14 +361,36 @@ def main(argv: list[str] | None = None) -> int:
         f"'{dataset.corpus.document_id}' ({inserted} inserted)"
     )
     print(f"Embedder : {dataset.corpus.embedding_model}")
+    print(
+        "Reranker : disabled (--no-rerank)"
+        if args.no_rerank
+        else f"Reranker : {args.rerank_model} "
+        f"(candidate_k={args.candidate_k})"
+    )
     print()
     print(format_report(reports), end="")
+
+    print()
+    print(f"Timing (one pass over {dataset.query_count} questions, CPU)")
+    for report, seconds in zip(reports, timings):
+        print(
+            f"  {report.system:<30} {seconds:7.2f} s  "
+            f"{seconds / dataset.query_count:6.3f} s/question"
+        )
 
     if args.json:
         payload = {
             "dataset": str(dataset_path),
             "corpus": dataset.corpus.model_dump(),
             "k": args.k,
+            "reranker": (
+                None
+                if args.no_rerank
+                else {
+                    "model": args.rerank_model,
+                    "candidate_k": args.candidate_k,
+                }
+            ),
             "systems": [report.model_dump() for report in reports],
         }
         Path(args.json).write_text(

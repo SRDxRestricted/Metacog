@@ -450,20 +450,130 @@ stop-word queries, rank ordering, document filtering, GIN index use via
 `EXPLAIN`, fusion of disjoint and overlapping result lists, metadata
 preservation, `candidate_k`/`top_k`/`rrf_k` behaviour and one real-MiniLM run.
 
-## Retrieval evaluation (stage 5 vs stage 6)
+## Cross-encoder reranking (stage 7)
+
+`src/reranker.py` takes the candidates that stage 6 hybrid retrieval returns
+(20 by default) and re-orders them with a cross-encoder, which reads the
+question and one chunk **in the same input sequence** instead of comparing two
+independently encoded vectors. Answer generation remains out of scope.
+
+```python
+from src.database import create_db_engine
+from src.hybrid_retriever import HybridRetriever
+from src.reranker import CrossEncoderReranker
+from src.vector_store import VectorStore
+
+store = VectorStore(create_db_engine())
+hybrid = HybridRetriever(store)                  # stage 6, unchanged
+reranker = CrossEncoderReranker(hybrid)           # first call loads the model
+
+for hit in reranker.retrieve("how is layer norm computed?", top_k=5):
+    print(f"{hit.rerank_score:+.3f}", hit.candidate_rank, "->", hit.rerank_rank,
+          hit.chunk_id, hit.page_number, hit.text[:50])
+
+# Wider shortlist, or a different cross-encoder
+reranker.retrieve("how is layer norm computed?", candidate_k=50)
+CrossEncoderReranker(hybrid, model_name="cross-encoder/ms-marco-MiniLM-L12-v2")
+
+# Rerank hits you already have; no database involved
+reranker.rerank("how is layer norm computed?", stage_6_hits)
+```
+
+Each result is a frozen `RerankedChunk`: `rerank_score` (the cross-encoder
+logit — higher is more relevant), `rerank_rank`, `candidate_rank`, and `chunk`,
+the whole stage-6 hit, so `chunk_id`, `document_id`, `page_number`, `text` and
+`hybrid_score` are unchanged.
+
+### Why a second model
+
+The stage-3 bi-encoder encodes the question and each chunk *separately*, which
+is what makes the HNSW index and a whole-corpus search possible, but its 384
+numbers per text never let the question attend to the chunk. A cross-encoder
+puts both in one sequence, so every query token attends to every chunk token —
+much better at ordering, and far too slow to run over a corpus: one forward
+pass per pair, so it only ever sees the shortlist. Stage 5 and stage 6 are
+consumed, not re-implemented: the reranker calls the same
+`HybridRetriever.retrieve` and never touches fusion, SQL or the embedding
+model. The two models also have separate classes and separate caches
+(`CrossEncoderScorer` vs `EmbeddingService`); `sentence-transformers` ships
+both, so no package is added — only the weights (~90 MB) are downloaded on
+first use.
+
+### Model and parameters
+
+| Name | Value |
+| --- | --- |
+| `RERANK_MODEL_NAME` | `cross-encoder/ms-marco-MiniLM-L6-v2` (MS MARCO passage reranker, 6 layers, ~23M parameters, one relevance label, 512-token window) |
+| `DEFAULT_RERANK_DEVICE` | `cpu` |
+| `DEFAULT_RERANK_BATCH_SIZE` | 32 pairs per forward pass |
+| `default_candidate_k` | 20 (stage 6's `DEFAULT_CANDIDATE_K`; `1..100`) |
+| `default_top_k` | 5 (`1..100`) |
+
+`model_name`, `device`, `batch_size` and both counts are constructor
+arguments; the model is cached per `(model_name, device)` behind a lock, so a
+process loads it once and a second `CrossEncoderReranker` reuses it. Scores are
+logits (`-11`…`11` for the pinned model), so they are reported as
+`rerank_score`, never as `RetrievedChunk.similarity`, which is bounded to
+`[-1, 1]`; a score is only comparable to other scores of the same question.
+Ordering is by descending score, ties kept in the stage-6 order, so it is total
+and reproducible. `candidate_k` matters: a reranker can only reorder the
+shortlist it is given, so `top_k > candidate_k` is not an error but can never
+be filled.
+
+### Errors
+
+| Situation | Result |
+| --- | --- |
+| stage 6 returns nothing | `[]`, without touching the model |
+| blank/wrongly typed query, out-of-range `top_k`/`candidate_k`, blank `document_id` | `ValueError`/`TypeError` before the database or the model runs |
+| a pair longer than the model reads (512 tokens) | `RerankTokenLimit` naming the `chunk_id`, its token count and the limit, before anything is scored |
+| the model raises | `RerankModelError` (a `RuntimeError`) with the original error as `__cause__` |
+| the model returns the wrong number of scores | `RerankModelError`, never a silent `zip` |
+
+Pairs are measured with the model's own tokenizer and rejected rather than
+truncated, the same policy as stage 3: an ordering is never produced from text
+the model did not read. On this corpus (`500/100` chunks, ~109 tokens each)
+nothing comes close to 512.
+
+### Reranker tests
+
+`tests/test_reranker.py` mixes pure tests (reordering by score, `top_k`, ties
+keeping the hybrid order, metadata and citation preservation, validation, the
+token limit, model failures and missing scores) with a database test behind the
+same `TEST_DATABASE_URL` gate that reranks real stage-6 candidates with the
+real cross-encoder twice and checks it is deterministic.
+
+### Latency
+
+Measured on CPU with `candidate_k=20` and a warm model, over five questions:
+
+| Step | Time |
+| --- | --- |
+| load `ms-marco-MiniLM-L6-v2` from the local cache | 0.59 s (33 s including the one-time download) |
+| stage 6 hybrid retrieval, `candidate_k=20` | 0.09 s/question |
+| cross-encoder over 20 pairs | 1.39 s/question (69.5 ms/pair) |
+| stage 7 total | 1.48 s/question |
+
+Reranking is therefore ~17× the cost of hybrid retrieval here, which is the
+trade the evaluation below measures: ranking quality bought with latency.
+Halving `--candidate-k` roughly halves the reranking time.
+
+## Retrieval evaluation (stages 5, 6 and 7)
 
 `eval/retrieval_queries.json` holds 20 hand-labelled questions about
 transformers and pretraining, all answerable from `data/sample.pdf`, and
-`scripts/evaluate_retrieval.py` scores the stage-5 semantic retriever and the
-stage-6 hybrid retriever on exactly the same questions. Neither retriever
-changes: both are built with their own defaults and called with the same
-`top_k` and the same `document_id`.
+`scripts/evaluate_retrieval.py` scores the stage-5 semantic retriever, the
+stage-6 hybrid retriever and the stage-7 reranker on exactly the same
+questions. No retriever changes: stage 5 and stage 6 are built with their own
+defaults, stage 7 wraps that same stage-6 object, and all three are called with
+the same `top_k` and the same `document_id`.
 
 | File | Purpose |
 | --- | --- |
 | `eval/retrieval_queries.json` | questions, relevant chunk ids, evidence, corpus fingerprint |
 | `src/retrieval_eval.py` | metric functions, dataset validation, report formatting |
-| `scripts/evaluate_retrieval.py` | verifies the corpus, ingests it if needed, prints the report |
+| `scripts/evaluate_retrieval.py` | verifies the corpus, ingests it if needed, runs every system, prints the report |
+| `src/reranker.py` | the stage-7 cross-encoder and the reranked result type |
 | `tests/test_retrieval_eval.py` | pure metric/dataset tests plus a database end-to-end test |
 
 ### How the labels were made
@@ -521,6 +631,9 @@ DATABASE_URL=postgresql+psycopg://metacog:metacog@localhost:5432/metacog \
 | `--json PATH` | also write per-question results and aggregates as JSON |
 | `--skip-ingest` | require the corpus to be stored already; never embed |
 | `--reset-document` | delete this document's chunks before ingesting |
+| `--rerank-model NAME` | cross-encoder for stage 7 (default `cross-encoder/ms-marco-MiniLM-L6-v2`) |
+| `--candidate-k N` | candidates stage 7 reranks per question (default 20, max 100) |
+| `--no-rerank` | run stages 5 and 6 only, exactly as the previous benchmark |
 
 The first run embeds the 287 chunks (about half a minute on CPU); later runs
 reuse them, and `--skip-ingest` makes that explicit. Ingestion is idempotent and
@@ -535,7 +648,9 @@ Measured on a fresh database with the 287-chunk corpus, `k = 5`:
 | --- | --- | --- | --- |
 | Semantic (stage 5) | 0.575 | 0.564 | 0.484 |
 | Hybrid (stage 6) | 0.575 | 0.614 | 0.506 |
-| Difference | 0.000 | +0.050 | +0.022 |
+| Hybrid + reranker (stage 7) | 0.700 | 0.777 | 0.652 |
+| Difference, stage 6 → 5 | 0.000 | +0.050 | +0.022 |
+| Difference, stage 7 → 6 | +0.125 | +0.163 | +0.146 |
 
 | # | Question | Recall@5 | MRR@5 S | MRR@5 H | nDCG@5 S | nDCG@5 H |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -560,27 +675,62 @@ Measured on a fresh database with the 287-chunk corpus, `k = 5`:
 | q19 | How is perplexity related to cross-entropy loss? | 1.00 | 1.000 | 1.000 | 1.000 | 1.000 |
 | q20 | What is the KV cache and why is it needed at inference time? | 1.00 | 1.000 | 1.000 | 1.000 | 1.000 |
 
+The same 20 questions after reranking, with the 20 hybrid candidates of
+`candidate_k`:
+
+| # | Recall@5 | MRR@5 | nDCG@5 | first relevant rank |
+| --- | --- | --- | --- | --- |
+| q01 | 1.00 | 0.500 | 0.693 | 2 |
+| q02 | 0.50 | 0.333 | 0.307 | 3 |
+| q03 | 0.50 | 1.000 | 0.613 | 1 |
+| q04 | 0.50 | 1.000 | 0.613 | 1 |
+| q05 | 1.00 | 1.000 | 0.877 | 1 |
+| q06 | 1.00 | 1.000 | 0.920 | 1 |
+| q07 | 0.50 | 1.000 | 0.613 | 1 |
+| q08 | 1.00 | 1.000 | 1.000 | 1 |
+| q09 | 0.50 | 0.200 | 0.237 | 5 |
+| q10 | 1.00 | 1.000 | 1.000 | 1 |
+| q11 | 0.00 | 0.000 | 0.000 | - |
+| q12 | 1.00 | 1.000 | 0.920 | 1 |
+| q13 | 1.00 | 0.500 | 0.624 | 2 |
+| q14 | 1.00 | 1.000 | 0.877 | 1 |
+| q15 | 0.50 | 1.000 | 0.613 | 1 |
+| q16 | 0.33 | 1.000 | 0.469 | 1 |
+| q17 | 0.67 | 1.000 | 0.671 | 1 |
+| q18 | 0.00 | 0.000 | 0.000 | - |
+| q19 | 1.00 | 1.000 | 1.000 | 1 |
+| q20 | 1.00 | 1.000 | 1.000 | 1 |
+
 What the numbers show:
 
 - Hybrid kept every relevant chunk the semantic run found (per-question
   Recall@5 is identical) and moved q12 and q14 from rank 2 to rank 1, where the
   question repeats a rare exact term ("quadratic", "weight tying"). The gain is
   therefore in ranking (MRR, nDCG), not in coverage.
-- Both systems miss q11 and q18. Semantic search is pulled towards chunks about
-  "causal language models" and the "language model head", and the keyword branch
-  ANDs all content words (stage 6's documented `websearch_to_tsquery`
-  behaviour), so no chunk matches "mask prevent looking future tokens" and the
-  fusion has only one list. That is a limitation of the current keyword parser,
-  not something this benchmark changed.
-- q16, q17 and q18 score below the rest because their answers are spread over
-  several chunks or one labelled chunk ranks outside the top 5.
+- Reranking improved every aggregate metric — Recall@5 0.575 → 0.700, MRR@5
+  0.614 → 0.777, nDCG@5 0.506 → 0.652 — but it cannot add a chunk that stage
+  6 never returned: q11 and q18 stay at 0, because no labelled chunk is among
+  the 20 candidates the reranker was given.
+- Six questions gain the labelled chunk they had missed (q01, q05, q06, q08,
+  q12, q14) — paraphrase and exact-term cases where reading the question and
+  the chunk together beats two independent vectors — and q05 and q08 reach a
+  perfect nDCG@5.
+- Reranking is **not monotone**. q15 loses one of its two labelled chunks from
+  the top 5 (Recall@5 1.00 → 0.50) even though its first hit moves to rank 1,
+  and q09's first hit slips from rank 4 to 5; a reranker reorders a shortlist,
+  so it can demote as well as promote. The aggregate gain is real, but it is
+  not a guarantee on any single question.
+- Much of the MRR gain is pure reordering: q13, q16 and q17 keep their
+  Recall@5 and move their first hit from rank 3/3/2 to rank 2/1/1.
 
-Limitations: one 34-page document and 20 questions, so treat the differences as
-observations on this corpus, not as a general claim about hybrid retrieval. The
-labels are a curated best-answer set rather than exhaustive qrels, and adjacent
-overlapping chunks that restate a labelled passage are not relabelled, which
-makes Recall@5 conservative. Reranking and answer generation remain out of
-scope.
+Limitations: one 34-page document, 20 questions, one candidate count (20) and
+one cross-encoder, so these are observations on this corpus, not a general
+claim that reranking improves retrieval. Recall@5 also depends on
+`--candidate-k`: a wider shortlist can only give the reranker more to promote,
+while a narrow one can remove a chunk before it is ever scored. The labels are a
+curated best-answer set rather than exhaustive qrels, and adjacent overlapping
+chunks that restate a labelled passage are not relabelled, which makes Recall@5
+conservative. Answer generation remains out of scope.
 
 ## What gets installed
 
@@ -630,8 +780,9 @@ src/database.py       chunks table + engine/session config (stage 4)
 src/vector_store.py   insert/read embedded chunks in PostgreSQL (stage 4)
 src/retriever.py      natural-language query → top-K chunks (stage 5)
 src/hybrid_retriever.py  semantic + keyword search fused by RRF (stage 6)
+src/reranker.py       hybrid candidates → cross-encoder reranking (stage 7)
 src/retrieval_eval.py Recall@k / MRR@k / nDCG@k + dataset validation
-eval/retrieval_queries.json  labelled questions for the stage-5 vs stage-6 benchmark
+eval/retrieval_queries.json  labelled questions for the stage-5/6/7 benchmark
 scripts/evaluate_retrieval.py  run the retrieval benchmark
 alembic/              migrations (DATABASE_URL comes from the environment)
 tests/                unittest suite for every stage and the evaluation
