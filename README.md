@@ -1138,6 +1138,244 @@ no API call.
 - No LLM judge is used, so there is no semantic-equivalence check; adding one
   would be an optional, separately reported score.
 
+## Retrieval tuning (stage 10)
+
+`src/retrieval_tuning.py` holds the tuning variants and
+`scripts/tune_retrieval.py` runs them against the stage-5/6/7 baselines, one
+variable at a time. Stage 5, 6 and 7 were **not modified**: the baselines are
+constructed with their own defaults, and every experiment changes one setting.
+
+**No variant was adopted.** The measurements below are the reason: nothing beat
+the existing configuration on the labelled questions, and the variants aimed at
+the stage-9 misses made retrieval worse.
+
+| File | Purpose |
+| --- | --- |
+| `src/retrieval_tuning.py` | weighted RRF, relaxed keyword branch, PRF expansion, word-window chunking, evidence overlap |
+| `scripts/tune_retrieval.py` | the experiment runner, plus `--diagnose`, `--geometry` and `--stage9` modes |
+| `tests/test_retrieval_tuning.py` | 54 tests: fusion maths, branch behaviour, expansion, chunking, overlap |
+
+### Root causes of the six stage-9 `retrieval_miss` questions
+
+`--diagnose` prints, for every labelled question, how many rows the strict
+keyword query returned and where each labelled supporting chunk ranked
+(`k = 100`, 287 chunks). For the six stage-9 misses (ranks of the labelled
+chunks, `-` = not in the top 100):
+
+| Question | Kind | Strict keyword rows | Semantic | Hybrid (20) | Reranked (20) |
+| --- | --- | --- | --- | --- | --- |
+| g01 RMSNorm vs layer norm | A | 0 | 9 / 1 | 9 / 1 | 12 / 1 |
+| g03 greedy decoding | A | 0 | 3 / 2 | 3 / 2 | 7 / 1 |
+| g04 transformer block parts | A | 0 | 1 / 56 | 1 / - | 1 / - |
+| g06 temperature sampling | A | 0 | 3 / 8 / 91 | 3 / 8 / - | 1 / 16 / - |
+| g07 pretraining loss | A | 0 | 83 / 54 / 68 | - / - / - | - / - / - |
+| p02 block parts + GPU | P | 0 | 74 / 47 | - / - | - / - |
+
+Three different causes, and they do not have the same fix:
+
+1. **The strict keyword branch is empty.** `websearch_to_tsquery` ANDs every
+   content word of the question, so the branch returned **0 rows for 29 of the
+   31 labelled questions** (1 row for q12 and q14). Stage 6 has therefore been
+   fusing a semantic list with an empty one for almost every question — the
+   "hybrid" in practice was stage 5. A question carries words the answer
+   passage never uses ("differ" in g01, "problem" in g03, "contain" and
+   "besides" in g04/p02, "change" in g06, "pretrain" in g07) and any one of
+   them vetoes the whole keyword list.
+2. **The chunk exists but ranks 6–9.** g01's `11:86` is at semantic rank 9,
+   g06's `22:181` at 3 and g03's `20:162` at 3 — and the cross-encoder demotes
+   g03's chunk to 7, so reranking costs one labelled chunk on this subset.
+3. **g07 and p02 are semantic failures.** Their supporting chunks rank 47–83
+   and are absent from every candidate pool, so no fusion, depth or reranking
+   recovers them: "loss function", "cross-entropy" and "one-hot" are exact
+   terms the MiniLM vector blends into their neighbours.
+
+The relaxed keyword branch reaches g07's terminology in a *deep* list
+(`25:205` and `25:208` at relaxed ranks 39 and 19) but its own top 20 are
+unrelated chunks, which is what the next section measures.
+
+### Experiments
+
+Measured in one pass over the 20 labelled retrieval questions with
+`k = 5`, `candidate_k = 20` and `rrf_k = 60` unless the row says otherwise
+(the whole run is one process, so the baselines and variants share one index
+build). `d` columns are against stage 6; `s/q` is the mean seconds per
+question with both models warm.
+
+| Variant | R@5 | R@10 | MRR@5 | nDCG@5 | s/q | dR@5 | dR@10 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Semantic (stage 5) | 0.575 | 0.69 | 0.564 | 0.484 | 0.06 | 0.000 | 0.000 |
+| Hybrid (stage 6) | 0.575 | 0.69 | 0.614 | 0.506 | 0.09 | 0.000 | 0.000 |
+| Hybrid + reranker (stage 7) | **0.700** | **0.75** | **0.777** | **0.652** | 0.77 | +0.125 | +0.06 |
+| Hybrid `candidate_k=40` | 0.575 | 0.69 | 0.614 | 0.506 | 0.07 | 0.000 | 0.000 |
+| Hybrid `candidate_k=60` | 0.575 | 0.69 | 0.614 | 0.506 | 0.07 | 0.000 | 0.000 |
+| Hybrid + reranker, depth 40 | 0.700 | 0.75 | 0.777 | 0.651 | 1.49 | +0.125 | +0.06 |
+| Hybrid + reranker, depth 60 | 0.700 | 0.75 | 0.777 | 0.651 | 3.71 | +0.125 | +0.06 |
+| Hybrid `rrf_k=20` | 0.575 | 0.69 | 0.614 | 0.506 | 0.07 | 0.000 | 0.000 |
+| Hybrid `rrf_k=100` | 0.575 | 0.69 | 0.614 | 0.506 | 0.07 | 0.000 | 0.000 |
+| Hybrid, semantic weight 2 | 0.575 | 0.69 | 0.614 | 0.506 | 0.07 | 0.000 | 0.000 |
+| Hybrid, relaxed keyword (OR) | 0.550 | 0.65 | 0.642 | 0.507 | 0.08 | −0.025 | −0.04 |
+| Hybrid, relaxed keyword (fallback) | 0.550 | 0.65 | 0.642 | 0.507 | 0.09 | −0.025 | −0.04 |
+| Hybrid + PRF expansion | 0.420 | 0.63 | 0.414 | 0.319 | 0.10 | −0.155 | −0.06 |
+
+The same variants on the 11 labelled answer-benchmark questions — the subset
+the stage-9 misses live in (`full@5` = questions whose labelled chunks were
+all retrieved):
+
+| Variant | R@5 | full@5 | dR@5 | questions still missing a chunk |
+| --- | --- | --- | --- | --- |
+| Semantic (stage 5) | 0.67 | 6 | 0.00 | 5 |
+| Hybrid (stage 6) | 0.67 | 6 | 0.00 | 5 |
+| Hybrid + reranker (stage 7) | 0.62 | 5 | −0.05 | 6 |
+| Hybrid `candidate_k=40` / `=60` | 0.67 | 6 | 0.00 | 5 |
+| Hybrid + reranker, depth 40 / 60 | 0.62 | 5 | −0.05 | 6 |
+| Hybrid `rrf_k=20` / `=100` | 0.67 | 6 | 0.00 | 5 |
+| Hybrid, semantic weight 2 | 0.67 | 6 | 0.00 | 5 |
+| Hybrid, relaxed keyword (OR / fallback) | 0.48 | 4 | −0.18 | 7 |
+| Hybrid + PRF expansion | 0.44 | 2 | −0.23 | 9 |
+
+### What each variable did
+
+- **Candidate depth (20 → 40 → 60): no change at all**, 0.575 either way, and
+  reranking a deeper pool also changes nothing (0.700) at 1.9x and 4.8x the
+  latency. The extra candidates enter the fusion at `1/(60+20) = 0.0125` or
+  less, below the five semantic votes they would have to displace, so depth
+  alone cannot reorder the top five. **Not adopted.**
+- **RRF `k` (20 / 60 / 100): no change.** With one branch empty in practice,
+  changing `k` rescales a single list monotonically and cannot reorder it.
+  **Not adopted.**
+- **RRF weights (semantic 2): no change**, for the same reason; a weight can
+  only matter when both lists vote. **Not adopted.**
+- **Relaxed keyword branch (OR, and fallback): worse on the labelled set.**
+  The branch finally votes — MRR@5 0.614 → 0.642 — but its votes go to chunks
+  that share one common word, and on the 11 answer questions recall falls
+  0.67 → 0.48: g01 (0.50 → 0.00) and p01 (1.00 → 0.00) lose their only
+  labelled chunk, while g07 still scores 0.00 because its chunks sit past
+  `candidate_k = 20` in the relaxed list. Fallback mode is identical because
+  the strict query is empty for those questions anyway. **Not adopted.**
+- **PRF query expansion: the worst variant.** Expanding the keyword query
+  with the most frequent words of the first-pass chunks adds the same noise to
+  the fusion and also drops g02, g08 and p03 (1.00 → 0.50 each): R@5 0.42,
+  MRR@5 0.414. **Not adopted.**
+- **Reranking remains the only change that helps**, and it is already stage 7:
+  R@5 0.575 → 0.700, MRR@5 0.614 → 0.777, nDCG@5 0.506 → 0.652. On the
+  11-question answer subset it costs one labelled chunk (0.67 → 0.62), which
+  is the same demotion that shows in the stage-9 failure analysis.
+
+### Chunk size and token chunking
+
+The stage-5/6/7 labels are *chunk ids* at the dataset geometry, so a different
+geometry shifts every id and cannot be scored with Recall@5 (`corpus_chunks`
+would reject the stale labels). `--geometry` therefore measures a diagnostic:
+the best share of a labelled chunk's content words found in one retrieved
+chunk at `k = 5` (`evidence_overlap`), on the 20 labelled questions.
+
+| Geometry | Chunks | Mean chars | Recovered@5 | s/q |
+| --- | --- | --- | --- | --- |
+| 500/100 chars (dataset) | 287 | 415 | 0.70 | 0.07 |
+| 300/60 chars | 487 | 247 | 0.43 | 0.07 |
+| 800/160 chars | — | — | not ingestible: a chunk is 287 tokens, the model reads 256 | — |
+| 64/13 words (~165 tokens) | — | — | not ingestible: a chunk is 370 tokens | — |
+| 100/20 words (~258 tokens) | — | — | not ingestible: a chunk is 258 tokens | — |
+
+- **Smaller chunks do not help.** 300/60 splits the labelled passages, so one
+  retrieved chunk can cover at most ~0.6 of a 500-character reference; 0.43 is
+  about 72% of that ceiling, against the baseline's 70% — no gain, more rows
+  (487 against 287) and no latency change.
+- **Larger and word-window chunks are impossible, not just worse.** MiniLM
+  reads 256 tokens, and one 800-character chunk already reaches 287; a
+  100-word window (258 tokens) and even a 64-word window (370 tokens, because
+  the document has long unbroken tokens) exceed it. `embed_chunks` rejects the
+  whole document rather than truncating, which is exactly the invariant stage 3
+  documents.
+- **Not adopted:** the dataset geometry stays at 500/100, the geometry the
+  labels were read at and the largest one the embedding model can index whole.
+
+### Stage 9 rerun (answer quality)
+
+The retrieval metrics above say the relaxed branch is worse; the answer-level
+check asks whether that reaches the answers. Both runs use the same 15
+questions, model (`qwen/qwen3.8-27b`), prompt and `candidate_k = 20`:
+
+| Metric | Baseline (stages 6–8) | Relaxed keyword (OR) | Delta |
+| --- | --- | --- | --- |
+| Faithfulness | 0.833 | 0.875 | +0.042 |
+| Answer relevance | 0.682 | 0.727 | +0.045 |
+| Citation precision | 0.817 | 0.840 | +0.023 |
+| Citation coverage | 0.900 | 0.900 | 0.000 |
+| Key-point coverage | 0.803 | 0.803 | 0.000 |
+| Refusal accuracy | 0.933 | 0.933 | 0.000 |
+| Questions with no failure | 7 / 15 | 7 / 15 | 0 |
+| Failure tags | 16 | 15 | −1 |
+| Mean total seconds | 5.71 | 7.49 | +1.78 |
+
+The baseline reproduces the published stage-9 numbers exactly (0.833 / 0.682
+/ 0.817 / 0.900 / 0.803 / 0.933, 7 of 15 clean, 6 `retrieval_miss`), so the
+comparison is like for like. The variant moves three claims: g01's answer
+becomes faithful with a better citation (0.67 → 1.00 faithfulness, citation
+precision 0.50 → 0.75, one fewer `unsupported_claim`) and g02's answer uses
+the question's focus terms. That is a change in one answer's claim support, not a
+systematic gain; `retrieval_miss` stays at 6 and the retrieval labels — the direct
+measurement, not a lexical proxy over generated text — fell 0.67 → 0.48 on the
+same questions. **Not adopted**: the answer-side change is inside the noise
+one run can resolve, while the retrieval-side change is measured and negative.
+The total-time difference is rate-limit backoff on the free tier, not
+retrieval or generation cost (retrieval 0.076 s, reranking 0.844 s,
+generation 0.651 s per question in the variant run).
+
+### Running the experiments
+
+```bash
+DATABASE_URL=postgresql+psycopg://metacog:metacog@localhost:5432/metacog \
+  .venv/Scripts/python scripts/tune_retrieval.py
+
+.venv/Scripts/python scripts/tune_retrieval.py --diagnose            # root causes
+.venv/Scripts/python scripts/tune_retrieval.py --geometry            # chunk sizes
+.venv/Scripts/python scripts/tune_retrieval.py --stage9 \
+    --variant "Hybrid relaxed keyword (or)"                          # answer check
+.venv/Scripts/python scripts/tune_retrieval.py --skip-ingest --json tuning.json
+```
+
+The runner verifies the corpus hash, the chunk count and every label exactly as
+the stage-5 benchmark does, ingests the corpus only when the database does not
+hold it, and warms both models before timing anything. `--skip-ingest`,
+`--reset-document`, `--k`, `--wide-k`, `--rerank-model`,
+`--rerank-batch-size`, `--candidate-k`, `--retries` and `--retry-backoff`
+behave as in the retrieval and answer benchmarks.
+
+### Tuning tests
+
+`tests/test_retrieval_tuning.py` covers weighted fusion (equal weights
+reproduce stage 6, a zero weight mutes a list, bad weights/`k`/ids are
+rejected), the weighted retriever (defaults, both-zero rejection, a swapped
+keyword branch), the relaxed branch (fallback is strict-first, OR always
+broadens, a one-word query is not run twice), expansion term selection
+(question words, stop words and short terms excluded; frequency order),
+word-window chunking (word-aligned offsets, per-page numbering, non-advancing
+geometry rejected), evidence overlap, and a real database run that shows the
+strict query missing `RMSNorm … differ from layer norm` while the relaxed one
+finds it. Four tests need `TEST_DATABASE_URL` and are skipped without it.
+
+### Limitations
+
+- One 34-page document, 20 + 11 labelled questions, one embedding model and
+  one cross-encoder. These are observations about this corpus, not a general
+  ranking of fusion strategies.
+- The retrieval labels are binary and chunk-level at 500/100; a chunk that
+  partly answers a question is not labelled, and no other geometry can be
+  scored at all, which is why the chunk-size evidence is a diagnostic.
+- `retrieval_miss` is a recall label, not an error the model made: four of the
+  six misses still produced a grounded, correctly cited answer.
+- Answer-level numbers come from one run per variant at temperature 0, through
+  a free tier that throttles: a one-claim difference is not a signal, and the
+  latency column includes backoff.
+- Only the knobs the failure analysis pointed at were tested. Query rewriting
+  by a model, a different embedding model, a learned sparse retriever or
+  document-level (not chunk-level) labels were out of scope.
+- The relaxed branch and PRF both fail for the same measured reason — votes
+  from weakly matching chunks — so a coverage-gated variant (only fuse relaxed
+  hits that match at least half the question's content words) is the obvious
+  next experiment, not a conclusion of this one.
+
 ## What gets installed
 
 | Area | Packages |
@@ -1199,6 +1437,8 @@ scripts/evaluate_retrieval.py  run the retrieval benchmark
 src/rag_eval.py       deterministic end-to-end RAG metrics + failure tags (stage 9)
 eval/generation_queries.json  labelled answer set: answerable/partial/unanswerable
 scripts/evaluate_rag.py  run the end-to-end RAG benchmark
+src/retrieval_tuning.py  weighted RRF, relaxed keyword, PRF, word chunking (stage 10)
+scripts/tune_retrieval.py  retrieval-tuning experiments, diagnosis, geometry, stage-9 rerun
 alembic/              migrations (DATABASE_URL comes from the environment)
 tests/                unittest suite for every stage and the evaluation
 ```
