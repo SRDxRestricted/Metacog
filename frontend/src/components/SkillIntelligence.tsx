@@ -1,4 +1,4 @@
-import { ParallaxPhoto, Reveal, SectionLabel, Shell } from "./primitives";
+import { Action, ParallaxPhoto, Reveal, SectionLabel, Shell } from "./primitives";
 
 const PILLARS = [
   {
@@ -74,6 +74,14 @@ export function SkillIntelligence() {
               <p className="mt-8 font-mono text-[11px] uppercase leading-relaxed tracking-[0.2em] text-sand">
                 Nothing here is inferred from a job title alone.
               </p>
+            </Reveal>
+
+            <Reveal delay={0.24}>
+              <div className="mt-8">
+                <Action href="#/skills" variant="outline">
+                  Open the skill view
+                </Action>
+              </div>
             </Reveal>
           </div>
 

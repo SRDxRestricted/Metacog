@@ -4,7 +4,7 @@ const PRODUCT_LINKS = [
   { label: "Knowledge Hub", href: "#knowledge" },
   { label: "Learning Assistant", href: "#assistant" },
   { label: "Interview Studio", href: "#interview" },
-  { label: "Skill Intelligence", href: "#skills" },
+  { label: "Skill Intelligence", href: "#/skills" },
 ];
 
 const EXPLORE_LINKS = [

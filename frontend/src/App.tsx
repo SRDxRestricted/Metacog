@@ -13,6 +13,7 @@ import { LearningAssistant } from "./components/LearningAssistant";
 import { Nav } from "./components/Nav";
 import { Problem } from "./components/Problem";
 import { SkillIntelligence } from "./components/SkillIntelligence";
+import { SkillsPage } from "./components/SkillsPage";
 import { WorkspaceChat } from "./components/WorkspaceChat";
 
 type Route =
@@ -21,7 +22,8 @@ type Route =
   | { page: "hub" }
   | { page: "workspace"; workspaceId: string }
   | { page: "studio" }
-  | { page: "assistant" };
+  | { page: "assistant" }
+  | { page: "skills" };
 
 function parseRoute(hash: string): Route {
   if (hash.startsWith("#/auth")) {
@@ -38,6 +40,10 @@ function parseRoute(hash: string): Route {
 
   if (hash === "#/assistant" || hash === "#/assistant/") {
     return { page: "assistant" };
+  }
+
+  if (hash === "#/skills" || hash === "#/skills/") {
+    return { page: "skills" };
   }
 
   const workspace = hash.match(/^#\/knowledge\/([^/?#]+)/);
@@ -89,6 +95,10 @@ export default function App() {
 
   if (route.page === "assistant") {
     return <AssistantPage />;
+  }
+
+  if (route.page === "skills") {
+    return <SkillsPage />;
   }
 
   return (

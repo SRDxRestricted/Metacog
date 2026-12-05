@@ -8,7 +8,7 @@ const LINKS = [
   { label: "Knowledge Hub", href: "#/knowledge" },
   { label: "Assistant", href: "#/assistant" },
   { label: "Interview Studio", href: "#/interview" },
-  { label: "Skills", href: "#skills" },
+  { label: "Skills", href: "#/skills" },
 ];
 
 export function Nav() {
