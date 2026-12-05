@@ -81,10 +81,15 @@ __all__ = [
     "Base",
     "ChunkRecord",
     "DEFAULT_DOCUMENT_STATUS",
+    "DEFAULT_INGESTION_JOB_STATUS",
     "DEFAULT_WORKSPACE_ROLE",
+    "DOCUMENT_INGESTION_JOBS_TABLE",
     "DOCUMENT_STATUSES",
     "DOCUMENTS_TABLE",
+    "DocumentIngestionJobRecord",
     "DocumentRecord",
+    "INGESTION_JOB_STATUSES",
+    "INGESTION_STAGES",
     "UserRecord",
     "WORKSPACE_ROLES",
     "WorkspaceMemberRecord",
@@ -127,6 +132,27 @@ DOCUMENT_STATUSES = ("pending", "processing", "indexed", "failed")
 #: Status a document gets when the caller does not name one: uploaded but not
 #: yet processed, which is the only safe default (it never claims retrievability).
 DEFAULT_DOCUMENT_STATUS = "pending"
+
+#: Table holding one row per ingestion attempt for a document.
+DOCUMENT_INGESTION_JOBS_TABLE = "document_ingestion_jobs"
+
+#: Stages an ingestion job moves through, named after the pipeline modules that
+#: perform them: ``extraction`` (stage 1, ``src/pdf_extractor.py``), ``chunking``
+#: (stage 2, ``src/chunking.py``), ``embedding`` (stage 3,
+#: ``src/embedding_service.py``) and ``storage`` (stage 4,
+#: ``src/vector_store.py``). The CHECK constraint on
+#: ``document_ingestion_jobs.current_stage`` is built from this tuple, so a job
+#: cannot record a stage the pipeline does not have.
+INGESTION_STAGES = ("extraction", "chunking", "embedding", "storage")
+
+#: Job states, deliberately the *same* vocabulary as :data:`DOCUMENT_STATUSES`
+#: so the two tables never disagree: a job that reaches ``indexed`` is what
+#: moves its document to ``indexed``, and a job that ends ``failed`` leaves the
+#: document ``failed`` with the reason in ``error_message``.
+INGESTION_JOB_STATUSES = DOCUMENT_STATUSES
+
+#: Status a new job gets: queued, nothing attempted yet.
+DEFAULT_INGESTION_JOB_STATUS = "pending"
 
 #: Roles a workspace member may hold: ``owner`` created the workspace,
 #: ``admin`` manages its members, ``member`` reads and contributes. The CHECK
@@ -584,10 +610,134 @@ class DocumentRecord(Base):
         back_populates="documents",
     )
 
+    # Reverse side of ``DocumentIngestionJobRecord.document``; no column, no DDL.
+    ingestion_jobs: Mapped[list[DocumentIngestionJobRecord]] = relationship(
+        "DocumentIngestionJobRecord",
+        back_populates="document",
+        cascade="all, delete-orphan",
+    )
+
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return (
             f"<DocumentRecord {self.rag_key!r} workspace={self.workspace_id!s} "
             f"status={self.status!r}>"
+        )
+
+
+class DocumentIngestionJobRecord(Base):
+    """One ingestion attempt for one document — the audit trail of a run.
+
+    Design notes
+    ------------
+    * **A document can have many jobs.** A retry after a failure, a re-ingest
+      after the user replaced the file, and the first attempt are all separate
+      rows, so history is never overwritten. The newest row is the current one;
+      ``created_at`` orders them.
+    * **``status`` reuses :data:`DOCUMENT_STATUSES`** rather than inventing a
+      second vocabulary: ``pending`` (queued, nothing attempted), ``processing``
+      (a worker is running it), ``indexed`` (chunks written and retrievable),
+      ``failed`` (aborted; ``error_message`` says why). One set of words across
+      both tables means the job and the document cannot disagree about what
+      "done" means. ``ck_document_ingestion_jobs_status_valid`` enforces it.
+    * **``current_stage`` reuses the pipeline's own stage names** — the four
+      stages that actually exist, taken from the module docstrings: ``extraction``
+      (stage 1), ``chunking`` (stage 2), ``embedding`` (stage 3) and ``storage``
+      (stage 4). A stage name here is therefore always something the code can
+      perform. The CHECK allows NULL (nothing started) as well as those four.
+    * **``attempt_count`` cannot go negative.** ``ck_document_ingestion_jobs_attempt_count_non_negative``
+      stops a decrement bug or a hand-written row from claiming a negative
+      number of attempts, which would make backoff logic misbehave. It defaults
+      to 0 because a queued job has not been attempted yet.
+    * **Four timestamps answer four different questions.** ``created_at`` is
+      when the job was queued, ``started_at`` when a worker picked it up,
+      ``completed_at`` when it reached a terminal state (success or failure),
+      and ``updated_at`` the last write of any kind. ``started_at`` and
+      ``completed_at`` are nullable because a queued or in-flight job has not
+      reached those points; a duration is ``completed_at - started_at`` and a
+      queue wait is ``started_at - created_at``.
+    * **``ON DELETE CASCADE`` is the deliberate exception to this project's rule.**
+      ``workspaces``/``users``/``documents`` refuse deletion rather than cascade,
+      because the cascaded rows would be the user's actual data. A job row is
+      bookkeeping *about* that data: it has no meaning without its document, it
+      is never the source of a citation, and nobody would want it to block the
+      deletion of a document. Cascading here deletes history and nothing else —
+      ``chunks`` is untouched, and deleting a job never deletes a chunk.
+    """
+
+    __tablename__ = DOCUMENT_INGESTION_JOBS_TABLE
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ("
+            + ", ".join(repr(status) for status in INGESTION_JOB_STATUSES)
+            + ")",
+            name="ck_document_ingestion_jobs_status_valid",
+        ),
+        CheckConstraint(
+            "current_stage IS NULL OR current_stage IN ("
+            + ", ".join(repr(stage) for stage in INGESTION_STAGES)
+            + ")",
+            name="ck_document_ingestion_jobs_stage_valid",
+        ),
+        CheckConstraint(
+            "attempt_count >= 0",
+            name="ck_document_ingestion_jobs_attempt_count_non_negative",
+        ),
+        Index("ix_document_ingestion_jobs_document_id", "document_id"),
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        primary_key=True,
+        server_default=text("gen_random_uuid()"),
+    )
+    document_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey(
+            "documents.id",
+            name="fk_document_ingestion_jobs_document_id_documents",
+            ondelete="CASCADE",
+        ),
+        nullable=False,
+    )
+    status: Mapped[str] = mapped_column(
+        String(50),
+        nullable=False,
+        server_default=text(f"'{DEFAULT_INGESTION_JOB_STATUS}'"),
+    )
+    #: One of :data:`INGESTION_STAGES`; NULL before the job starts.
+    current_stage: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    attempt_count: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        server_default=text("0"),
+    )
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=text("CURRENT_TIMESTAMP"),
+        nullable=False,
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=text("CURRENT_TIMESTAMP"),
+        nullable=False,
+    )
+    started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    document: Mapped[DocumentRecord] = relationship(
+        "DocumentRecord",
+        back_populates="ingestion_jobs",
+    )
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return (
+            f"<DocumentIngestionJobRecord {self.id!s} document={self.document_id!s} "
+            f"status={self.status!r} stage={self.current_stage!r}>"
         )
 
 
