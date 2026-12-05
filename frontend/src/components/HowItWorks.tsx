@@ -36,13 +36,15 @@ function Step({ step, position }: { step: Step; position: number }) {
 
   return (
     <motion.li
-      className="border-t border-white/10 pt-6"
+      className="border-t border-sand/25 pt-6"
       initial={reduce ? undefined : { opacity: 0, y: 24 }}
       whileInView={reduce ? undefined : { opacity: 1, y: 0 }}
       viewport={{ once: true, margin: "0px 0px -8% 0px" }}
       transition={{ duration: 0.8, delay: position * 0.07, ease: EASE }}
     >
-      <span className="font-mono text-[10px] tracking-[0.28em] text-taupe">{step.index}</span>
+      <span className="block font-display text-[30px] leading-none text-cream">
+        {step.index}
+      </span>
       <h3 className="mt-4 font-display text-2xl leading-tight text-bone sm:text-[26px]">
         {step.title}
       </h3>
@@ -56,8 +58,10 @@ export function HowItWorks() {
     <section
       id="how-it-works"
       aria-labelledby="how-title"
-      className="relative border-t border-white/10 py-24 sm:py-32 lg:py-40"
+      className="relative py-24 sm:py-32 lg:py-40"
     >
+      <div aria-hidden="true" className="section-edge" />
+
       <Shell>
         <div className="grid gap-8 lg:grid-cols-12 lg:items-end">
           <div className="lg:col-span-7">
@@ -69,7 +73,7 @@ export function HowItWorks() {
                 id="how-title"
                 className="mt-8 max-w-[16ch] font-display text-[clamp(2.1rem,5vw,4rem)] leading-[1.02] tracking-[-0.01em]"
               >
-                Five steps, one library.
+                Five steps, <span className="italic text-cream">one library.</span>
               </h2>
             </Reveal>
           </div>

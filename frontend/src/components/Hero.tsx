@@ -50,7 +50,12 @@ export function Hero() {
       />
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-4 hidden border border-white/10 lg:block"
+        className="absolute inset-0 -z-10"
+        style={{ backgroundColor: "#c6a585", mixBlendMode: "soft-light", opacity: 0.34 }}
+      />
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-4 hidden border border-cream/20 lg:block"
       />
 
       <motion.div
@@ -59,8 +64,8 @@ export function Hero() {
       >
         <Shell className="pb-14 pt-44 sm:pt-48 lg:pb-16">
           <Reveal distance={14}>
-            <p className="flex items-center gap-3 font-mono text-[10px] uppercase tracking-[0.32em] text-taupe sm:text-[11px]">
-              <span aria-hidden="true" className="h-px w-8 bg-taupe/60" />
+            <p className="flex items-center gap-3 font-mono text-[10px] uppercase tracking-[0.32em] text-sand sm:text-[11px]">
+              <span aria-hidden="true" className="h-px w-8 bg-cream" />
               Personal knowledge · career intelligence
             </p>
           </Reveal>
@@ -72,7 +77,7 @@ export function Hero() {
             {HEADLINE.map((line, index) => (
               <span key={line} className="block overflow-hidden pb-[0.06em]">
                 <motion.span
-                  className={index === 1 ? "block italic" : "block"}
+                  className={index === 1 ? "block italic text-cream" : "block"}
                   initial={reduce ? undefined : { y: "108%" }}
                   animate={reduce ? undefined : { y: "0%" }}
                   transition={{ duration: 1.2, delay: 0.15 + index * 0.1, ease: EASE }}
@@ -103,22 +108,22 @@ export function Hero() {
         </Shell>
       </motion.div>
 
-      <div className="relative border-t border-white/10">
+      <div className="relative border-t border-sand/25">
         <Shell className="flex flex-col gap-3 py-6 sm:flex-row sm:items-center sm:justify-between">
           <p className="font-mono text-[10px] uppercase tracking-[0.26em] text-taupe">
             Grounded in your documents
           </p>
           <a
             href="#problem"
-            className="group flex items-center gap-3 font-mono text-[10px] uppercase tracking-[0.26em] text-taupe transition-colors hover:text-bone"
+            className="group flex items-center gap-3 font-mono text-[10px] uppercase tracking-[0.26em] text-sand transition-colors hover:text-cream"
           >
             Scroll
             <span
               aria-hidden="true"
-              className="inline-block h-6 w-px bg-slate transition-transform duration-500 group-hover:translate-y-1"
+              className="inline-block h-6 w-px bg-sand transition-transform duration-500 group-hover:translate-y-1"
             />
           </a>
-          <p className="font-mono text-[10px] uppercase tracking-[0.26em] text-taupe">
+          <p className="font-mono text-[10px] uppercase tracking-[0.26em] text-cream">
             Cited to the page
           </p>
         </Shell>

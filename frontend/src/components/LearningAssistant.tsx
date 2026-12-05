@@ -28,8 +28,10 @@ export function LearningAssistant() {
     <section
       id="assistant"
       aria-labelledby="assistant-title"
-      className="relative border-t border-white/10 py-24 sm:py-32 lg:py-40"
+      className="relative bg-espresso py-24 sm:py-32 lg:py-40"
     >
+      <div aria-hidden="true" className="section-edge" />
+
       <Shell>
         <div className="grid gap-14 lg:grid-cols-12 lg:gap-12">
           <div className="lg:col-span-6">
@@ -42,7 +44,8 @@ export function LearningAssistant() {
                 id="assistant-title"
                 className="mt-8 max-w-[16ch] font-display text-[clamp(2.1rem,4.6vw,3.9rem)] leading-[1.03] tracking-[-0.01em]"
               >
-                A tutor that has read what you have read.
+                A tutor that has read{" "}
+                <span className="italic text-cream">what you have read.</span>
               </h2>
             </Reveal>
 
@@ -55,16 +58,16 @@ export function LearningAssistant() {
             </Reveal>
 
             <Reveal delay={0.18}>
-              <p className="mt-9 max-w-[32ch] border-l border-slate/60 pl-6 font-display text-xl italic leading-snug text-bone/85 sm:text-2xl">
+              <p className="mt-9 max-w-[32ch] border-l border-sand/60 pl-6 font-display text-xl italic leading-snug text-cream sm:text-2xl">
                 You answer, you miss, and the material comes back — that is the whole method.
               </p>
             </Reveal>
 
-            <div className="mt-11 border-t border-white/10">
+            <div className="mt-11 border-t border-sand/25">
               {CAPABILITIES.map((capability, index) => (
                 <Reveal key={capability.title} delay={index * 0.05}>
-                  <div className="grid gap-2 border-b border-white/10 py-6 sm:grid-cols-12 sm:gap-5">
-                    <span className="font-mono text-[10px] tracking-[0.28em] text-taupe sm:col-span-1">
+                  <div className="grid gap-2 border-b border-sand/20 py-6 transition-colors duration-300 hover:bg-cream/5 sm:grid-cols-12 sm:gap-5">
+                    <span className="font-mono text-[10px] tracking-[0.28em] text-cream sm:col-span-1">
                       {capability.index}
                     </span>
                     <h3 className="font-display text-xl leading-tight text-bone sm:col-span-4">

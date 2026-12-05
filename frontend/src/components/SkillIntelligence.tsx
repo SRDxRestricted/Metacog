@@ -23,8 +23,10 @@ export function SkillIntelligence() {
     <section
       id="skills"
       aria-labelledby="skills-title"
-      className="relative border-t border-white/10 py-24 sm:py-32 lg:py-40"
+      className="relative bg-espresso py-24 sm:py-32 lg:py-40"
     >
+      <div aria-hidden="true" className="section-edge" />
+
       <Shell>
         <div className="grid gap-14 lg:grid-cols-12 lg:gap-12">
           <div className="lg:col-span-6">
@@ -37,7 +39,8 @@ export function SkillIntelligence() {
                 id="skills-title"
                 className="mt-8 max-w-[17ch] font-display text-[clamp(2.1rem,4.6vw,3.9rem)] leading-[1.03] tracking-[-0.01em]"
               >
-                See the distance to the role you want.
+                See the distance to the role{" "}
+                <span className="italic text-cream">you want.</span>
               </h2>
             </Reveal>
 
@@ -49,11 +52,11 @@ export function SkillIntelligence() {
               </p>
             </Reveal>
 
-            <div className="mt-10 border-t border-white/10">
+            <div className="mt-10 border-t border-sand/25">
               {PILLARS.map((pillar, index) => (
                 <Reveal key={pillar.title} delay={index * 0.06}>
-                  <div className="grid gap-2 border-b border-white/10 py-7 sm:grid-cols-12 sm:gap-5">
-                    <span className="font-mono text-[10px] tracking-[0.28em] text-taupe sm:col-span-1">
+                  <div className="grid gap-2 border-b border-sand/20 py-7 transition-colors duration-300 hover:bg-cream/5 sm:grid-cols-12 sm:gap-5">
+                    <span className="font-mono text-[10px] tracking-[0.28em] text-cream sm:col-span-1">
                       {pillar.index}
                     </span>
                     <h3 className="font-display text-xl leading-tight text-bone sm:col-span-4">
@@ -68,7 +71,7 @@ export function SkillIntelligence() {
             </div>
 
             <Reveal delay={0.2}>
-              <p className="mt-8 font-mono text-[11px] uppercase leading-relaxed tracking-[0.2em] text-taupe">
+              <p className="mt-8 font-mono text-[11px] uppercase leading-relaxed tracking-[0.2em] text-sand">
                 Nothing here is inferred from a job title alone.
               </p>
             </Reveal>

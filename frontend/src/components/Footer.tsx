@@ -15,11 +15,11 @@ const EXPLORE_LINKS = [
 
 export function Footer() {
   return (
-    <footer className="relative border-t border-white/10">
+    <footer className="relative border-t border-sand/25 bg-espresso">
       <Shell className="py-16 sm:py-20">
         <div className="grid gap-12 sm:grid-cols-2 lg:grid-cols-12">
           <div className="lg:col-span-5">
-            <a href="#top" className="font-display text-2xl leading-none text-bone">
+            <a href="#top" className="font-display text-2xl leading-none text-cream">
               Metacog
             </a>
             <p className="mt-5 max-w-[38ch] text-sm leading-relaxed text-taupe">
@@ -29,7 +29,7 @@ export function Footer() {
           </div>
 
           <nav aria-label="Product" className="lg:col-span-3 lg:col-start-7">
-            <h2 className="font-mono text-[10px] uppercase tracking-[0.3em] text-taupe">
+            <h2 className="font-mono text-[10px] uppercase tracking-[0.3em] text-sand">
               Product
             </h2>
             <ul className="mt-5 space-y-3">
@@ -37,7 +37,7 @@ export function Footer() {
                 <li key={link.href}>
                   <a
                     href={link.href}
-                    className="text-sm text-taupe transition-colors duration-300 hover:text-bone"
+                    className="text-sm text-taupe transition-colors duration-300 hover:text-cream"
                   >
                     {link.label}
                   </a>
@@ -47,7 +47,7 @@ export function Footer() {
           </nav>
 
           <nav aria-label="Explore" className="lg:col-span-2">
-            <h2 className="font-mono text-[10px] uppercase tracking-[0.3em] text-taupe">
+            <h2 className="font-mono text-[10px] uppercase tracking-[0.3em] text-sand">
               Explore
             </h2>
             <ul className="mt-5 space-y-3">
@@ -55,7 +55,7 @@ export function Footer() {
                 <li key={link.href}>
                   <a
                     href={link.href}
-                    className="text-sm text-taupe transition-colors duration-300 hover:text-bone"
+                    className="text-sm text-taupe transition-colors duration-300 hover:text-cream"
                   >
                     {link.label}
                   </a>
@@ -65,8 +65,8 @@ export function Footer() {
           </nav>
         </div>
 
-        <div className="mt-14 flex flex-col gap-5 border-t border-white/10 pt-8 sm:flex-row sm:items-start sm:justify-between">
-          <p className="font-mono text-[10px] uppercase tracking-[0.26em] text-taupe">
+        <div className="mt-14 flex flex-col gap-5 border-t border-sand/20 pt-8 sm:flex-row sm:items-start sm:justify-between">
+          <p className="font-mono text-[10px] uppercase tracking-[0.26em] text-sand">
             © 2026 Metacog
           </p>
           <p className="max-w-[52ch] text-xs leading-relaxed text-taupe">
@@ -75,7 +75,7 @@ export function Footer() {
           </p>
           <a
             href="#top"
-            className="font-mono text-[10px] uppercase tracking-[0.26em] text-taupe transition-colors duration-300 hover:text-bone"
+            className="font-mono text-[10px] uppercase tracking-[0.26em] text-sand transition-colors duration-300 hover:text-cream"
           >
             Back to top ↑
           </a>

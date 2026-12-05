@@ -23,8 +23,10 @@ export function Problem() {
     <section
       id="problem"
       aria-labelledby="problem-title"
-      className="relative border-t border-white/10 py-24 sm:py-32 lg:py-40"
+      className="relative bg-espresso py-24 sm:py-32 lg:py-40"
     >
+      <div aria-hidden="true" className="section-edge" />
+
       <Shell>
         <Reveal>
           <SectionLabel index="01">The problem</SectionLabel>
@@ -37,7 +39,8 @@ export function Problem() {
                 id="problem-title"
                 className="max-w-[19ch] font-display text-[clamp(2.1rem,5vw,4.1rem)] leading-[1.02] tracking-[-0.01em]"
               >
-                Everything you learn is stored in pieces that never meet.
+                Everything you learn is stored in pieces that{" "}
+                <span className="italic text-cream">never meet.</span>
               </h2>
             </Reveal>
 
@@ -51,7 +54,7 @@ export function Problem() {
             </Reveal>
 
             <Reveal delay={0.16}>
-              <p className="mt-10 max-w-[34ch] border-l border-slate/60 pl-6 font-display text-xl italic leading-snug text-bone/85 sm:text-2xl">
+              <p className="mt-10 max-w-[34ch] border-l border-sand/60 pl-6 font-display text-xl italic leading-snug text-cream sm:text-2xl">
                 Three systems, one person — and no bridge between them.
               </p>
             </Reveal>
@@ -68,11 +71,11 @@ export function Problem() {
           </div>
         </div>
 
-        <div className="mt-16 border-t border-white/10">
+        <div className="mt-16 border-t border-sand/25">
           {GAPS.map((gap, index) => (
             <Reveal key={gap.index} delay={index * 0.06}>
-              <div className="grid gap-3 border-b border-white/10 py-8 sm:grid-cols-12 sm:items-baseline sm:gap-6">
-                <span className="font-mono text-[10px] tracking-[0.28em] text-taupe sm:col-span-1">
+              <div className="grid gap-3 border-b border-sand/20 py-8 transition-colors duration-300 hover:bg-cream/5 sm:grid-cols-12 sm:items-baseline sm:gap-6">
+                <span className="font-mono text-[10px] tracking-[0.28em] text-cream sm:col-span-1">
                   {gap.index}
                 </span>
                 <h3 className="font-display text-2xl leading-tight text-bone sm:col-span-4">

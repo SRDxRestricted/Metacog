@@ -28,8 +28,10 @@ export function KnowledgeHub() {
     <section
       id="knowledge"
       aria-labelledby="knowledge-title"
-      className="relative border-t border-white/10 py-24 sm:py-32 lg:py-40"
+      className="relative py-24 sm:py-32 lg:py-40"
     >
+      <div aria-hidden="true" className="section-edge" />
+
       <Shell>
         <div className="grid gap-14 lg:grid-cols-12 lg:gap-12">
           <div className="lg:col-span-5">
@@ -42,15 +44,15 @@ export function KnowledgeHub() {
             </Reveal>
 
             <Reveal delay={0.12}>
-              <figure className="mt-6 border border-slate/50 p-6">
-                <figcaption className="font-mono text-[10px] uppercase tracking-[0.3em] text-taupe">
+              <figure className="mt-6 border border-sand/30 bg-cream/5 p-6">
+                <figcaption className="font-mono text-[10px] uppercase tracking-[0.3em] text-sand">
                   Answer · cited
                 </figcaption>
                 <p className="mt-4 text-sm leading-relaxed text-bone/90">
                   Hybrid retrieval ranks both lists, the reranker keeps only the passages that
                   survive it, and the answer is written from those alone.
                 </p>
-                <p className="mt-5 font-mono text-[11px] leading-relaxed text-taupe">
+                <p className="mt-5 font-mono text-[11px] leading-relaxed text-cream/85">
                   [Source: retrieval-notes.pdf, Page: 12]
                 </p>
               </figure>
@@ -65,9 +67,10 @@ export function KnowledgeHub() {
             <Reveal delay={0.06}>
               <h2
                 id="knowledge-title"
-                className="mt-8 max-w-[17ch] font-display text-[clamp(2.1rem,4.6vw,3.9rem)] leading-[1.03] tracking-[-0.01em]"
+                className="mt-8 max-w-[18ch] font-display text-[clamp(2.1rem,4.6vw,3.9rem)] leading-[1.03] tracking-[-0.01em]"
               >
-                A library that answers, and shows its work.
+                A library that answers, and{" "}
+                <span className="italic text-cream">shows its work.</span>
               </h2>
             </Reveal>
 
@@ -79,11 +82,11 @@ export function KnowledgeHub() {
               </p>
             </Reveal>
 
-            <div className="mt-11 border-t border-white/10">
+            <div className="mt-11 border-t border-sand/25">
               {FEATURES.map((feature, index) => (
                 <Reveal key={feature.title} delay={index * 0.05}>
-                  <div className="grid gap-2 border-b border-white/10 py-6 sm:grid-cols-12 sm:gap-5">
-                    <span className="font-mono text-[10px] tracking-[0.28em] text-taupe sm:col-span-1">
+                  <div className="grid gap-2 border-b border-sand/20 py-6 transition-colors duration-300 hover:bg-cream/5 sm:grid-cols-12 sm:gap-5">
+                    <span className="font-mono text-[10px] tracking-[0.28em] text-cream sm:col-span-1">
                       {feature.index}
                     </span>
                     <h3 className="font-display text-xl leading-tight text-bone sm:col-span-4">

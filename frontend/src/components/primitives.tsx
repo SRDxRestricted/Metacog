@@ -18,9 +18,9 @@ type SectionLabelProps = { index: string; children: ReactNode };
 
 export function SectionLabel({ index, children }: SectionLabelProps) {
   return (
-    <div className="flex items-center gap-4 font-mono text-[10px] uppercase tracking-[0.32em] text-taupe sm:text-[11px]">
-      <span>{index}</span>
-      <span aria-hidden="true" className="h-px w-10 bg-slate/60" />
+    <div className="flex items-center gap-4 font-mono text-[10px] uppercase tracking-[0.32em] text-sand sm:text-[11px]">
+      <span className="text-cream">{index}</span>
+      <span aria-hidden="true" className="h-px w-10 bg-umber" />
       <span>{children}</span>
     </div>
   );
@@ -54,8 +54,8 @@ export function Reveal({ children, delay = 0, distance = 26, className = "" }: R
 }
 
 const ACTION_STYLES = {
-  solid: "bg-bone text-ink hover:bg-white",
-  outline: "border border-slate/60 text-bone hover:border-bone/70 hover:bg-bone/5",
+  solid: "bg-cream text-ink hover:bg-linen",
+  outline: "border border-sand/50 text-bone hover:border-cream/70 hover:bg-cream/10",
 } as const;
 
 type ActionProps = {
@@ -96,7 +96,7 @@ export function ParallaxPhoto({ src, alt, className = "", strength = 30 }: Paral
   const y = useTransform(scrollYProgress, [0, 1], [-strength, strength]);
 
   return (
-    <div ref={frame} className={`relative overflow-hidden bg-slate/20 ${className}`}>
+    <div ref={frame} className={`relative overflow-hidden bg-espresso ${className}`}>
       <motion.img
         src={src}
         alt={alt}
@@ -110,8 +110,13 @@ export function ParallaxPhoto({ src, alt, className = "", strength = 30 }: Paral
         className="pointer-events-none absolute inset-0"
         style={{
           backgroundImage:
-            "linear-gradient(180deg, rgba(0,0,0,0.34) 0%, rgba(0,0,0,0.04) 46%, rgba(0,0,0,0.55) 100%)",
+            "linear-gradient(180deg, rgba(22,17,15,0.55) 0%, rgba(0,0,0,0.12) 44%, rgba(0,0,0,0.72) 100%)",
         }}
+      />
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0"
+        style={{ backgroundColor: "#c6a585", mixBlendMode: "soft-light", opacity: 0.28 }}
       />
     </div>
   );

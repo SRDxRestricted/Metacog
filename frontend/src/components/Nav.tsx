@@ -50,7 +50,7 @@ export function Nav() {
     <header
       className={`fixed inset-x-0 top-0 z-50 transition-colors duration-500 ${
         solid
-          ? "border-b border-white/10 bg-ink/85 backdrop-blur-md"
+          ? "border-b border-sand/25 bg-ink/85 backdrop-blur-md"
           : "border-b border-transparent"
       }`}
     >
@@ -59,7 +59,7 @@ export function Nav() {
           <span className="font-display text-[23px] leading-none tracking-[0.01em] text-bone">
             Metacog
           </span>
-          <span className="hidden font-mono text-[9px] uppercase tracking-[0.3em] text-taupe sm:inline">
+          <span className="hidden font-mono text-[9px] uppercase tracking-[0.3em] text-sand sm:inline">
             knowledge · career
           </span>
         </a>
@@ -69,7 +69,7 @@ export function Nav() {
             <a
               key={link.href}
               href={link.href}
-              className="font-mono text-[10px] uppercase tracking-[0.22em] text-taupe transition-colors duration-300 hover:text-bone"
+              className="font-mono text-[10px] uppercase tracking-[0.22em] text-sand transition-colors duration-300 hover:text-cream"
             >
               {link.label}
             </a>
@@ -79,7 +79,7 @@ export function Nav() {
         <div className="flex items-center gap-2">
           <a
             href="#get-started"
-            className="hidden items-center gap-2 bg-bone px-5 py-3 font-mono text-[10px] uppercase tracking-[0.24em] text-ink transition-colors duration-300 hover:bg-white sm:inline-flex"
+            className="hidden items-center gap-2 bg-cream px-5 py-3 font-mono text-[10px] uppercase tracking-[0.24em] text-ink transition-colors duration-300 hover:bg-linen sm:inline-flex"
           >
             Get started
             <span aria-hidden="true">→</span>
@@ -89,7 +89,7 @@ export function Nav() {
             onClick={() => setOpen((value) => !value)}
             aria-expanded={open}
             aria-controls="mobile-menu"
-            className="flex h-11 w-11 items-center justify-center border border-slate/60 text-bone transition-colors duration-300 hover:border-bone/70 lg:hidden"
+            className="flex h-11 w-11 items-center justify-center border border-sand/40 text-cream transition-colors duration-300 hover:border-cream/70 lg:hidden"
           >
             <span className="sr-only">{open ? "Close menu" : "Open menu"}</span>
             <span aria-hidden="true" className="font-mono text-sm leading-none">
@@ -109,16 +109,16 @@ export function Nav() {
             transition={{ duration: 0.4, ease: EASE }}
             className="lg:hidden"
           >
-            <nav aria-label="Sections" className="border-t border-white/10 bg-ink">
+            <nav aria-label="Sections" className="border-t border-sand/25 bg-espresso">
               <Shell className="flex flex-col pb-8 pt-2">
                 {LINKS.map((link, index) => (
                   <a
                     key={link.href}
                     href={link.href}
                     onClick={() => setOpen(false)}
-                    className="flex items-baseline gap-5 border-b border-white/10 py-4"
+                    className="flex items-baseline gap-5 border-b border-sand/20 py-4"
                   >
-                    <span className="font-mono text-[10px] tracking-[0.24em] text-taupe">
+                    <span className="font-mono text-[10px] tracking-[0.24em] text-cream">
                       {String(index + 1).padStart(2, "0")}
                     </span>
                     <span className="font-display text-2xl text-bone">{link.label}</span>
@@ -127,7 +127,7 @@ export function Nav() {
                 <a
                   href="#get-started"
                   onClick={() => setOpen(false)}
-                  className="mt-6 inline-flex items-center justify-center gap-2 bg-bone px-5 py-4 font-mono text-[10px] uppercase tracking-[0.24em] text-ink"
+                  className="mt-6 inline-flex items-center justify-center gap-2 bg-cream px-5 py-4 font-mono text-[10px] uppercase tracking-[0.24em] text-ink"
                 >
                   Get started
                   <span aria-hidden="true">→</span>

@@ -5,8 +5,10 @@ export function FinalCta() {
     <section
       id="get-started"
       aria-labelledby="cta-title"
-      className="relative isolate overflow-hidden border-t border-white/10"
+      className="relative isolate overflow-hidden"
     >
+      <div aria-hidden="true" className="section-edge" />
+
       <div className="absolute inset-0 -z-20">
         <img
           src="/images/cta-graduation.jpg"
@@ -25,10 +27,14 @@ export function FinalCta() {
             "radial-gradient(ellipse at center, rgba(0,0,0,0) 0%, rgba(0,0,0,0.94) 78%)",
         }}
       />
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-4 hidden border border-cream/20 lg:block"
+      />
 
       <Shell className="relative py-28 text-center sm:py-36 lg:py-44">
         <Reveal>
-          <p className="font-mono text-[10px] uppercase tracking-[0.32em] text-taupe sm:text-[11px]">
+          <p className="font-mono text-[10px] uppercase tracking-[0.32em] text-sand sm:text-[11px]">
             Get started
           </p>
         </Reveal>
@@ -38,7 +44,7 @@ export function FinalCta() {
             id="cta-title"
             className="mx-auto mt-8 max-w-[16ch] font-display text-[clamp(2.5rem,6.6vw,5.6rem)] leading-[1.01] tracking-[-0.015em] text-bone"
           >
-            Start with a document. <span className="italic">Finish with a skill.</span>
+            Start with a document. <span className="italic text-cream">Finish with a skill.</span>
           </h2>
         </Reveal>
 

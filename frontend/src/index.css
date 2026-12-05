@@ -3,8 +3,13 @@
 @theme {
   --color-ink: #000000;
   --color-bone: #d1d0d0;
+  --color-linen: #f4ebdc;
+  --color-cream: #e9dcc6;
+  --color-sand: #c6a585;
+  --color-umber: #9a7a5f;
   --color-taupe: #988686;
   --color-slate: #5c4e4e;
+  --color-espresso: #16110f;
 
   --font-display: "Instrument Serif", ui-serif, Georgia, serif;
   --font-sans: "Inter Tight", ui-sans-serif, system-ui, sans-serif;
@@ -27,12 +32,12 @@
   }
 
   ::selection {
-    background-color: var(--color-bone);
+    background-color: var(--color-cream);
     color: var(--color-ink);
   }
 
   :focus-visible {
-    outline: 1px solid var(--color-bone);
+    outline: 1px solid var(--color-cream);
     outline-offset: 4px;
   }
 
@@ -62,7 +67,22 @@
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)'/%3E%3C/svg%3E");
 }
 
-/* Cinematic treatment shared by every photograph. */
+/* Cinematic treatment shared by every photograph: near-monochrome, warm. */
 .photo {
-  filter: grayscale(1) contrast(1.08) brightness(0.82);
+  filter: grayscale(0.9) sepia(0.28) saturate(1.05) contrast(1.08) brightness(0.84);
+}
+
+/* The warm hairline that opens every section. */
+.section-edge {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: 1px;
+  background-image: linear-gradient(
+    90deg,
+    rgba(198, 165, 133, 0.85) 0%,
+    rgba(198, 165, 133, 0.22) 34%,
+    rgba(209, 208, 208, 0.08) 100%
+  );
 }
