@@ -1,9 +1,9 @@
 """Database configuration and schema — stage 4 of the Metacog pipeline.
 
 Defines the ``chunks`` table (SQLAlchemy 2.0 declarative, with a pgvector
-column), the ``users`` and ``workspaces`` tables (UUID primary keys,
-``citext`` email) and the engine/session plumbing read from environment
-variables. It
+column), the ``users``, ``workspaces`` and ``workspace_members`` tables (UUID
+primary keys, ``citext`` email) and the engine/session plumbing read from
+environment variables. It
 opens no connection at import time: importing this module is free, and a URL
 is only required when an engine is actually built.
 
@@ -64,6 +64,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    PrimaryKeyConstraint,
     String,
     Text,
     UniqueConstraint,
@@ -80,7 +81,10 @@ from src.embedding_service import EMBEDDING_DIMENSION
 __all__ = [
     "Base",
     "ChunkRecord",
+    "DEFAULT_WORKSPACE_ROLE",
     "UserRecord",
+    "WORKSPACE_ROLES",
+    "WorkspaceMemberRecord",
     "WorkspaceRecord",
     "create_db_engine",
     "create_schema",
@@ -101,6 +105,18 @@ USERS_TABLE = "users"
 
 #: Table holding one row per workspace (a user-owned container for documents).
 WORKSPACES_TABLE = "workspaces"
+
+#: Table holding one row per (workspace, user) membership.
+WORKSPACE_MEMBERS_TABLE = "workspace_members"
+
+#: Roles a workspace member may hold: ``owner`` created the workspace,
+#: ``admin`` manages its members, ``member`` reads and contributes. The CHECK
+#: constraint on ``workspace_members.role`` is built from this tuple, so adding
+#: a role is a migration that changes both together.
+WORKSPACE_ROLES = ("owner", "admin", "member")
+
+#: Role a membership gets when the caller does not name one.
+DEFAULT_WORKSPACE_ROLE = "member"
 
 #: PostgreSQL text-search configuration used to index ``chunk_text``. The
 #: ``english`` dictionary stems words ("networks" matches "network") and drops
@@ -239,6 +255,12 @@ class UserRecord(Base):
         back_populates="creator",
     )
 
+    # Reverse side of ``WorkspaceMemberRecord.user``; no column, so no DDL.
+    memberships: Mapped[list[WorkspaceMemberRecord]] = relationship(
+        "WorkspaceMemberRecord",
+        back_populates="user",
+    )
+
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return f"<UserRecord {self.id!s} {self.email!r}>"
 
@@ -295,8 +317,104 @@ class WorkspaceRecord(Base):
         back_populates="workspaces",
     )
 
+    # Reverse side of ``WorkspaceMemberRecord.workspace``; no column, no DDL.
+    memberships: Mapped[list[WorkspaceMemberRecord]] = relationship(
+        "WorkspaceMemberRecord",
+        back_populates="workspace",
+    )
+
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return f"<WorkspaceRecord {self.id!s} {self.name!r}>"
+
+
+class WorkspaceMemberRecord(Base):
+    """One membership: the join row between a workspace and a user.
+
+    Design notes
+    ------------
+    * **The primary key is the pair ``(workspace_id, user_id)``.** A user is a
+      member of a workspace at most once, and the database enforces it: a
+      duplicate join row is a primary-key violation, not something application
+      code has to check first. That is also what makes the many-to-many
+      relation a set rather than a bag.
+    * **The composite key is also an index.** PostgreSQL indexes primary keys,
+      and ``(workspace_id, user_id)`` is ordered by workspace first, so "list
+      this workspace's members" is served without any extra index. The reverse
+      question — "which workspaces does this user belong to?" — cannot use it
+      (``user_id`` is the second column), hence the separate
+      ``ix_workspace_members_user_id``. Indexing ``workspace_id`` again would
+      only duplicate the primary-key index and cost writes.
+    * **``role`` is constrained by the database.** ``ck_workspace_members_role_valid``
+      allows only :data:`WORKSPACE_ROLES`, so a typo or a stray API value cannot
+      store an authority level nothing understands. The default is
+      :data:`DEFAULT_WORKSPACE_ROLE` (``'member'``), the least privileged role.
+    * **Both foreign keys use ``NO ACTION``**, matching ``workspaces``: deleting
+      a workspace or a user that still has memberships is refused instead of
+      silently cascading. Membership rows are cheap to recreate; an accidental
+      ``ON DELETE CASCADE`` from a wrong id is not recoverable.
+    * **``owner`` is a role here, not a second source of truth.**
+      ``workspaces.created_by`` remains the workspace's creator; the role
+      records what a member is allowed to do. Keeping the creator a row in
+      this table too is what lets one query answer "who can see this".
+    """
+
+    __tablename__ = WORKSPACE_MEMBERS_TABLE
+    __table_args__ = (
+        PrimaryKeyConstraint(
+            "workspace_id", "user_id", name="pk_workspace_members"
+        ),
+        CheckConstraint(
+            "role IN ("
+            + ", ".join(repr(role) for role in WORKSPACE_ROLES)
+            + ")",
+            name="ck_workspace_members_role_valid",
+        ),
+        Index("ix_workspace_members_user_id", "user_id"),
+    )
+
+    workspace_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey(
+            "workspaces.id",
+            name="fk_workspace_members_workspace_id_workspaces",
+            ondelete="NO ACTION",
+        ),
+        nullable=False,
+    )
+    user_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey(
+            "users.id",
+            name="fk_workspace_members_user_id_users",
+            ondelete="NO ACTION",
+        ),
+        nullable=False,
+    )
+    role: Mapped[str] = mapped_column(
+        String(50),
+        nullable=False,
+        server_default=text(f"'{DEFAULT_WORKSPACE_ROLE}'"),
+    )
+    joined_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=text("CURRENT_TIMESTAMP"),
+        nullable=False,
+    )
+
+    workspace: Mapped[WorkspaceRecord] = relationship(
+        "WorkspaceRecord",
+        back_populates="memberships",
+    )
+    user: Mapped[UserRecord] = relationship(
+        "UserRecord",
+        back_populates="memberships",
+    )
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return (
+            f"<WorkspaceMemberRecord workspace={self.workspace_id!s} "
+            f"user={self.user_id!s} role={self.role!r}>"
+        )
 
 
 # --------------------------------------------------------------------------- #
