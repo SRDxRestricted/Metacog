@@ -13,16 +13,14 @@
       /* Apply the saved theme before the first paint, so it never flashes. */
       try {
         var saved = localStorage.getItem("metacog.theme");
-        if (saved && saved !== "signature") {
+        var grounds = {
+          "tropical-punch": "#033b3b",
+          "pastel-garden": "#221c18",
+                      "pop-art": "#0d0d12",
+        };
+        if (saved && grounds[saved]) {
           document.documentElement.setAttribute("data-theme", saved);
-          var grounds = {
-            "winter-chill": "#0b2e33",
-            "tropical-punch": "#033b3b",
-            moonlight: "#292966",
-          };
-          if (grounds[saved]) {
-            document.querySelector('meta[name="theme-color"]').setAttribute("content", grounds[saved]);
-          }
+          document.querySelector('meta[name="theme-color"]').setAttribute("content", grounds[saved]);
         }
       } catch (error) {}
     </script>

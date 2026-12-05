@@ -1,6 +1,10 @@
 import { useEffect, useState } from "react";
 
-export type ThemeId = "signature" | "winter-chill" | "tropical-punch" | "moonlight";
+export type ThemeId =
+  | "signature"
+  | "tropical-punch"
+  | "pastel-garden"
+  | "pop-art";
 
 export type Theme = {
   id: ThemeId;
@@ -12,28 +16,28 @@ export type Theme = {
 /* The four colours of each palette, exactly as given. */
 export const THEMES: Theme[] = [
   {
+    id: "pop-art",
+    name: "Pop art",
+    ground: "#0d0d12",
+    colours: ["#00f0ff", "#ff46a2", "#ffff00", "#ee4b2b"],
+  },
+  {
+    id: "pastel-garden",
+    name: "Pastel garden",
+    ground: "#221c18",
+    colours: ["#c75f71", "#f0b8b8", "#a2ae9d", "#54463a"],
+  },
+  {
     id: "signature",
     name: "Signature espresso",
     ground: "#000000",
     colours: ["#16110f", "#e9dcc6", "#c6a585", "#5c4e4e"],
   },
   {
-    id: "winter-chill",
-    name: "Winter chill",
-    ground: "#0b2e33",
-    colours: ["#b8e3e9", "#93b1b5", "#4f7c82", "#0b2e33"],
-  },
-  {
     id: "tropical-punch",
     name: "Tropical punch",
     ground: "#033b3b",
     colours: ["#ff8243", "#ffc0cb", "#fce883", "#069494"],
-  },
-  {
-    id: "moonlight",
-    name: "Under the moonlight",
-    ground: "#292966",
-    colours: ["#ccccff", "#a3a3cc", "#5c5c99", "#292966"],
   },
 ];
 

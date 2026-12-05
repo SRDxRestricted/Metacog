@@ -26,23 +26,6 @@
   --mc-photo-wash: 0.28;
 }
 
-/* Winter chill — #B8E3E9 pale ice · #93B1B5 sea mist · #4F7C82 pine · #0B2E33 deep teal */
-[data-theme="winter-chill"] {
-  --mc-ink: #0b2e33; /* #0B2E33, the page ground */
-  --mc-espresso: #103a41; /* #0B2E33 lifted, alternating sections */
-  --mc-bone: #deeff2; /* derived pale ice text */
-  --mc-linen: #cdebf0; /* derived ice, hover on the cream action */
-  --mc-cream: #b8e3e9; /* #B8E3E9, actions and emphasis */
-  --mc-sand: #93b1b5; /* #93B1B5, labels and secondary text */
-  --mc-umber: #4f7c82; /* #4F7C82, borders and the index dash */
-  --mc-taupe: #93b1b5; /* #93B1B5, body copy */
-  --mc-slate: #2b555b;
-  --mc-paper: #eaf7f9;
-  --mc-photo-filter: grayscale(0.9) sepia(0.16) hue-rotate(155deg) saturate(0.8) contrast(1.06)
-    brightness(0.82);
-  --mc-photo-wash: 0.34;
-}
-
 /* Tropical punch — #FF8243 tangerine · #FFC0CB hibiscus · #FCE883 sun · #069494 lagoon */
 [data-theme="tropical-punch"] {
   --mc-ink: #033b3b; /* #069494, deepened to a ground */
@@ -59,21 +42,36 @@
   --mc-photo-wash: 0.24;
 }
 
-/* Under the moonlight — #CCCCFF periwinkle · #A3A3CC lavender · #5C5C99 violet · #292966 indigo */
-[data-theme="moonlight"] {
-  --mc-ink: #292966; /* #292966, the page ground */
-  --mc-espresso: #22225a; /* #292966 deepened, alternating sections */
-  --mc-bone: #e8e8ff; /* derived near-white for primary text */
-  --mc-linen: #dcdcff; /* derived, hover on the cream action */
-  --mc-cream: #ccccff; /* #CCCCFF, actions and emphasis */
-  --mc-sand: #a3a3cc; /* #A3A3CC, labels and body copy */
-  --mc-umber: #5c5c99; /* #5C5C99, borders and the index dash */
-  --mc-taupe: #a3a3cc; /* #A3A3CC, body copy */
-  --mc-slate: #5c5c99;
-  --mc-paper: #f0f0ff;
-  --mc-photo-filter: grayscale(0.86) sepia(0.1) hue-rotate(205deg) saturate(1.15) contrast(1.06)
-    brightness(0.8);
-  --mc-photo-wash: 0.3;
+/* Pastel garden — #C75F71 rose · #F0B8B8 blossom · #A2AE9D sage · #54463A bark */
+[data-theme="pastel-garden"] {
+  --mc-ink: #221c18; /* derived deep bark, the page ground */
+  --mc-espresso: #54463a; /* #54463A, alternating sections and menu panels */
+  --mc-bone: #f9efea; /* derived near-white with a blush cast, primary text */
+  --mc-linen: #f7d5d5; /* derived lighter blossom, hover on the rose action */
+  --mc-cream: #c75f71; /* #C75F71, actions and emphasis */
+  --mc-sand: #f0b8b8; /* #F0B8B8, labels and secondary text */
+  --mc-umber: #a2ae9d; /* #A2AE9D, borders and the index dash */
+  --mc-taupe: #ccbeb2; /* derived warm grey, body copy */
+  --mc-slate: #7d5c55; /* derived deep rose-bark, form borders and links on paper */
+  --mc-paper: #fbf4f1; /* near-white card for the sign-in page */
+  --mc-photo-filter: grayscale(0.28) sepia(0.24) saturate(1.02) contrast(1.04) brightness(0.86);
+  --mc-photo-wash: 0.26;
+}
+
+/* Pop art — #00F0FF cyan · #FF46A2 magenta · #FFFF00 yellow · #EE4B2B orange */
+[data-theme="pop-art"] {
+  --mc-ink: #0d0d12; /* near-black ground the colours sit on */
+  --mc-espresso: #1a1a22; /* derived lifted black, alternating sections and menu panels */
+  --mc-bone: #f5f5f2; /* derived near-white, primary text */
+  --mc-linen: #00f0ff; /* #00F0FF, hover on the yellow action */
+  --mc-cream: #ffff00; /* #FFFF00, actions and emphasis */
+  --mc-sand: #ff46a2; /* #FF46A2, labels and secondary text */
+  --mc-umber: #ee4b2b; /* #EE4B2B, borders and the index dash */
+  --mc-taupe: #d3d3dc; /* derived light grey, body copy */
+  --mc-slate: #8e1150; /* derived deep magenta, form borders and links on paper */
+  --mc-paper: #fbfbf8; /* near-white card for the sign-in page */
+  --mc-photo-filter: grayscale(0.15) sepia(0.08) saturate(1.75) contrast(1.15) brightness(0.78);
+  --mc-photo-wash: 0.22;
 }
 
 @theme inline {
