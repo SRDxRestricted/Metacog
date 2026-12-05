@@ -213,7 +213,19 @@ class ChunkRecord(Base):
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     chunk_id: Mapped[str] = mapped_column(String(255), nullable=False)
-    document_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    #: Citation prefix, ``document_id:page_number:chunk_index``. It is a string,
+    #: not a UUID: the value is the readable handle that appears in citations
+    #: and it points at ``documents.rag_key`` (a string) rather than at a
+    #: document's surrogate id.
+    document_id: Mapped[str] = mapped_column(
+        String(255),
+        ForeignKey(
+            "documents.rag_key",
+            name="fk_chunks_document_id_documents",
+            ondelete="NO ACTION",
+        ),
+        nullable=False,
+    )
     page_number: Mapped[int] = mapped_column(Integer, nullable=False)
     chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
     chunk_text: Mapped[str] = mapped_column(Text, nullable=False)
@@ -230,6 +242,17 @@ class ChunkRecord(Base):
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    # Reverse side of ``DocumentRecord.chunks``; no column, so no DDL.
+    # ``passive_deletes="all"`` leaves the delete to the database: the foreign
+    # key is NO ACTION, so PostgreSQL refuses to delete a document that still
+    # has chunks. Without it the ORM would try to null ``document_id`` first,
+    # which the NOT NULL column rejects with a far less useful error.
+    document: Mapped[DocumentRecord] = relationship(
+        "DocumentRecord",
+        back_populates="chunks",
+        passive_deletes="all",
     )
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
@@ -615,6 +638,16 @@ class DocumentRecord(Base):
         "DocumentIngestionJobRecord",
         back_populates="document",
         cascade="all, delete-orphan",
+    )
+
+    # Reverse side of ``ChunkRecord.document``: the retrievable text of this
+    # document. No cascade — ``fk_chunks_document_id_documents`` is NO ACTION,
+    # so a document with chunks cannot be deleted; removing the chunks is an
+    # explicit, considered step.
+    chunks: Mapped[list[ChunkRecord]] = relationship(
+        "ChunkRecord",
+        back_populates="document",
+        passive_deletes="all",
     )
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
