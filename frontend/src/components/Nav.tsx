@@ -1,6 +1,7 @@
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { useEffect, useState } from "react";
 import { EASE, Shell } from "./primitives";
+import { ThemeSwitcher } from "./ThemeSwitcher";
 
 const LINKS = [
   { label: "The Problem", href: "#problem" },
@@ -55,31 +56,36 @@ export function Nav() {
       }`}
     >
       <Shell className="flex h-[74px] items-center justify-between gap-6">
-        <a href="#top" className="flex items-baseline gap-3" onClick={() => setOpen(false)}>
+        <a
+          href="#top"
+          className="flex shrink-0 items-baseline gap-3 whitespace-nowrap"
+          onClick={() => setOpen(false)}
+        >
           <span className="font-display text-[23px] leading-none tracking-[0.01em] text-bone">
             Metacog
           </span>
-          <span className="hidden font-mono text-[9px] uppercase tracking-[0.3em] text-sand sm:inline">
+          <span className="hidden font-mono text-[9px] uppercase tracking-[0.3em] text-sand xl:inline">
             knowledge · career
           </span>
         </a>
 
-        <nav aria-label="Primary" className="hidden items-center gap-7 lg:flex xl:gap-9">
+        <nav aria-label="Primary" className="hidden items-center gap-5 lg:flex xl:gap-8">
           {LINKS.map((link) => (
             <a
               key={link.href}
               href={link.href}
-              className="font-mono text-[10px] uppercase tracking-[0.22em] text-sand transition-colors duration-300 hover:text-cream"
+              className="whitespace-nowrap font-mono text-[10px] uppercase tracking-[0.22em] text-sand transition-colors duration-300 hover:text-cream"
             >
               {link.label}
             </a>
           ))}
         </nav>
 
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-2">
+          <ThemeSwitcher />
           <a
             href="#/auth"
-            className="hidden items-center gap-2 bg-cream px-5 py-3 font-mono text-[10px] uppercase tracking-[0.24em] text-ink transition-colors duration-300 hover:bg-linen sm:inline-flex"
+            className="hidden items-center gap-2 whitespace-nowrap bg-cream px-5 py-3 font-mono text-[10px] uppercase tracking-[0.24em] text-ink transition-colors duration-300 hover:bg-linen sm:inline-flex"
           >
             Get started
             <span aria-hidden="true">→</span>

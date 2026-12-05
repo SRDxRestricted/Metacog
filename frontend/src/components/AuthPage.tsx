@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
+import { ThemeSwitcher } from "./ThemeSwitcher";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -12,21 +13,21 @@ type FieldErrors = {
 };
 
 const CARD =
-  "rounded-[8px] border border-taupe bg-[#E2E1E1] p-6 text-ink shadow-2xl sm:p-8";
+  "rounded-[8px] border border-taupe bg-paper p-6 text-ink shadow-2xl sm:p-8";
 const LABEL = "text-[12px] font-medium tracking-[0.25px] text-ink";
 const ERROR = "text-[13px] leading-[18px] text-[#93000A]";
 
 const INPUT_BASE =
-  "w-full rounded-[4px] border border-taupe bg-[#E2E1E1] py-2.5 text-[14px] leading-[22px] text-ink placeholder:text-taupe transition-colors duration-150 hover:border-slate focus:border-slate focus:outline-none focus:ring-2 focus:ring-slate";
+  "w-full rounded-[4px] border border-taupe bg-paper py-2.5 text-[14px] leading-[22px] text-ink placeholder:text-taupe transition-colors duration-150 hover:border-slate focus:border-slate focus:outline-none focus:ring-2 focus:ring-slate";
 const INPUT_ICON = `${INPUT_BASE} pl-10 pr-3.5`;
 const INPUT_PASSWORD = `${INPUT_BASE} pl-10 pr-11`;
 const INPUT_PLAIN = `${INPUT_BASE} px-3.5`;
 
 const ACTION_BASE =
-  "inline-flex w-full items-center justify-center gap-2 rounded-[4px] px-6 py-3.5 text-[14px] font-semibold tracking-[0.1px] transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate focus-visible:ring-offset-2 focus-visible:ring-offset-[#E2E1E1]";
+  "inline-flex w-full items-center justify-center gap-2 rounded-[4px] px-6 py-3.5 text-[14px] font-semibold tracking-[0.1px] transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate focus-visible:ring-offset-2 focus-visible:ring-offset-paper";
 const PRIMARY_ACTION = `${ACTION_BASE} bg-ink text-bone hover:bg-slate disabled:cursor-not-allowed disabled:opacity-70`;
 const OAUTH_ACTION =
-  "inline-flex w-full items-center justify-center gap-2.5 rounded-[4px] border border-slate bg-[#E2E1E1] px-4 py-2.5 text-[14px] font-semibold text-ink transition-colors duration-150 hover:bg-ink hover:text-bone focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate";
+  "inline-flex w-full items-center justify-center gap-2.5 rounded-[4px] border border-slate bg-paper px-4 py-2.5 text-[14px] font-semibold text-ink transition-colors duration-150 hover:bg-ink hover:text-bone focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate";
 
 type IconProps = { className?: string };
 
@@ -326,6 +327,9 @@ export function AuthPage() {
 
   return (
     <div className="relative flex min-h-screen items-center justify-center overflow-hidden bg-ink px-4 py-12 font-jakarta text-ink antialiased selection:bg-slate selection:text-bone sm:px-8">
+      <div className="absolute right-4 top-4 z-20 sm:right-6 sm:top-6">
+        <ThemeSwitcher />
+      </div>
       <div aria-hidden="true" className="pointer-events-none fixed inset-0 overflow-hidden">
         <img
           src="/images/hero-library.jpg"

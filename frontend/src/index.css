@@ -1,15 +1,92 @@
 @import "tailwindcss";
 
-@theme {
-  --color-ink: #000000;
-  --color-bone: #d1d0d0;
-  --color-linen: #f4ebdc;
-  --color-cream: #e9dcc6;
-  --color-sand: #c6a585;
-  --color-umber: #9a7a5f;
-  --color-taupe: #988686;
-  --color-slate: #5c4e4e;
-  --color-espresso: #16110f;
+/*
+  Metacog themes.
+
+  Every theme is built from the four colours of one palette, mapped onto the same
+  nine roles so a chosen theme carries through every page. `signature` is the
+  original monochrome cream palette; the other three are named after their
+  palettes and use all four of their colours.
+*/
+
+:root,
+[data-theme="signature"] {
+  /* Signature espresso — #000000 · #e9dcc6 · #c6a585 · #5c4e4e */
+  --mc-ink: #000000;
+  --mc-espresso: #16110f;
+  --mc-bone: #d1d0d0;
+  --mc-linen: #f4ebdc;
+  --mc-cream: #e9dcc6;
+  --mc-sand: #c6a585;
+  --mc-umber: #9a7a5f;
+  --mc-taupe: #988686;
+  --mc-slate: #5c4e4e;
+  --mc-paper: #e2e1e1;
+  --mc-photo-filter: grayscale(0.9) sepia(0.28) saturate(1.05) contrast(1.08) brightness(0.84);
+  --mc-photo-wash: 0.28;
+}
+
+/* Winter chill — #B8E3E9 pale ice · #93B1B5 sea mist · #4F7C82 pine · #0B2E33 deep teal */
+[data-theme="winter-chill"] {
+  --mc-ink: #0b2e33; /* #0B2E33, the page ground */
+  --mc-espresso: #103a41; /* #0B2E33 lifted, alternating sections */
+  --mc-bone: #deeff2; /* derived pale ice text */
+  --mc-linen: #cdebf0; /* derived ice, hover on the cream action */
+  --mc-cream: #b8e3e9; /* #B8E3E9, actions and emphasis */
+  --mc-sand: #93b1b5; /* #93B1B5, labels and secondary text */
+  --mc-umber: #4f7c82; /* #4F7C82, borders and the index dash */
+  --mc-taupe: #93b1b5; /* #93B1B5, body copy */
+  --mc-slate: #2b555b;
+  --mc-paper: #eaf7f9;
+  --mc-photo-filter: grayscale(0.9) sepia(0.16) hue-rotate(155deg) saturate(0.8) contrast(1.06)
+    brightness(0.82);
+  --mc-photo-wash: 0.34;
+}
+
+/* Tropical punch — #FF8243 tangerine · #FFC0CB hibiscus · #FCE883 sun · #069494 lagoon */
+[data-theme="tropical-punch"] {
+  --mc-ink: #033b3b; /* #069494, deepened to a ground */
+  --mc-espresso: #04504e; /* #069494, section ground */
+  --mc-bone: #fce883; /* #FCE883, primary text */
+  --mc-linen: #ffd7a8; /* derived mango, hover on the cream action */
+  --mc-cream: #ff8243; /* #FF8243, actions and emphasis */
+  --mc-sand: #ffc0cb; /* #FFC0CB, labels and emphasis support */
+  --mc-umber: #069494; /* #069494, borders and the index dash */
+  --mc-taupe: #ffdfe6; /* derived pale hibiscus, body copy */
+  --mc-slate: #0a6363;
+  --mc-paper: #fff3e7;
+  --mc-photo-filter: grayscale(0.5) sepia(0.34) saturate(1.6) contrast(1.04) brightness(0.7);
+  --mc-photo-wash: 0.24;
+}
+
+/* Under the moonlight — #CCCCFF periwinkle · #A3A3CC lavender · #5C5C99 violet · #292966 indigo */
+[data-theme="moonlight"] {
+  --mc-ink: #292966; /* #292966, the page ground */
+  --mc-espresso: #22225a; /* #292966 deepened, alternating sections */
+  --mc-bone: #e8e8ff; /* derived near-white for primary text */
+  --mc-linen: #dcdcff; /* derived, hover on the cream action */
+  --mc-cream: #ccccff; /* #CCCCFF, actions and emphasis */
+  --mc-sand: #a3a3cc; /* #A3A3CC, labels and body copy */
+  --mc-umber: #5c5c99; /* #5C5C99, borders and the index dash */
+  --mc-taupe: #a3a3cc; /* #A3A3CC, body copy */
+  --mc-slate: #5c5c99;
+  --mc-paper: #f0f0ff;
+  --mc-photo-filter: grayscale(0.86) sepia(0.1) hue-rotate(205deg) saturate(1.15) contrast(1.06)
+    brightness(0.8);
+  --mc-photo-wash: 0.3;
+}
+
+@theme inline {
+  --color-ink: var(--mc-ink);
+  --color-bone: var(--mc-bone);
+  --color-linen: var(--mc-linen);
+  --color-cream: var(--mc-cream);
+  --color-sand: var(--mc-sand);
+  --color-umber: var(--mc-umber);
+  --color-taupe: var(--mc-taupe);
+  --color-slate: var(--mc-slate);
+  --color-espresso: var(--mc-espresso);
+  --color-paper: var(--mc-paper);
 
   --font-display: "Instrument Serif", ui-serif, Georgia, serif;
   --font-sans: "Inter Tight", ui-sans-serif, system-ui, sans-serif;
@@ -25,20 +102,23 @@
   }
 
   body {
-    background-color: var(--color-ink);
-    color: var(--color-bone);
+    background-color: var(--mc-ink);
+    color: var(--mc-bone);
     font-family: var(--font-sans);
     font-weight: 300;
     letter-spacing: -0.005em;
+    transition:
+      background-color 500ms ease,
+      color 500ms ease;
   }
 
   ::selection {
-    background-color: var(--color-cream);
-    color: var(--color-ink);
+    background-color: var(--mc-cream);
+    color: var(--mc-ink);
   }
 
   :focus-visible {
-    outline: 1px solid var(--color-cream);
+    outline: 1px solid var(--mc-cream);
     outline-offset: 4px;
   }
 
@@ -68,12 +148,19 @@
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)'/%3E%3C/svg%3E");
 }
 
-/* Cinematic treatment shared by every photograph: near-monochrome, warm. */
+/* Cinematic treatment shared by every photograph, graded per theme. */
 .photo {
-  filter: grayscale(0.9) sepia(0.28) saturate(1.05) contrast(1.08) brightness(0.84);
+  filter: var(--mc-photo-filter);
 }
 
-/* The warm hairline that opens every section. */
+/* The soft-light wash that warms photographs in the colour of the theme. */
+.photo-wash {
+  background-color: var(--mc-sand);
+  mix-blend-mode: soft-light;
+  opacity: var(--mc-photo-wash);
+}
+
+/* The hairline that opens every section, in the theme's own colours. */
 .section-edge {
   position: absolute;
   top: 0;
@@ -82,8 +169,8 @@
   height: 1px;
   background-image: linear-gradient(
     90deg,
-    rgba(198, 165, 133, 0.85) 0%,
-    rgba(198, 165, 133, 0.22) 34%,
-    rgba(209, 208, 208, 0.08) 100%
+    color-mix(in srgb, var(--mc-sand) 85%, transparent) 0%,
+    color-mix(in srgb, var(--mc-sand) 22%, transparent) 34%,
+    color-mix(in srgb, var(--mc-bone) 8%, transparent) 100%
   );
 }

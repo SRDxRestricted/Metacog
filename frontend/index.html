@@ -9,6 +9,23 @@
       content="Metacog turns your documents, skills and interview preparation into one private knowledge system: cited answers from your own sources, an adaptive learning assistant, mock interviews built from your résumé and a skill-gap roadmap."
     />
     <meta name="theme-color" content="#000000" />
+    <script>
+      /* Apply the saved theme before the first paint, so it never flashes. */
+      try {
+        var saved = localStorage.getItem("metacog.theme");
+        if (saved && saved !== "signature") {
+          document.documentElement.setAttribute("data-theme", saved);
+          var grounds = {
+            "winter-chill": "#0b2e33",
+            "tropical-punch": "#033b3b",
+            moonlight: "#292966",
+          };
+          if (grounds[saved]) {
+            document.querySelector('meta[name="theme-color"]').setAttribute("content", grounds[saved]);
+          }
+        }
+      } catch (error) {}
+    </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link

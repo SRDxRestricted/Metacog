@@ -48,11 +48,7 @@ export function Hero() {
             "linear-gradient(90deg, rgba(0,0,0,0.92) 0%, rgba(0,0,0,0.44) 52%, rgba(0,0,0,0.06) 100%)",
         }}
       />
-      <div
-        aria-hidden="true"
-        className="absolute inset-0 -z-10"
-        style={{ backgroundColor: "#c6a585", mixBlendMode: "soft-light", opacity: 0.34 }}
-      />
+      <div aria-hidden="true" className="photo-wash absolute inset-0 -z-10" />
       <div
         aria-hidden="true"
         className="pointer-events-none absolute inset-4 hidden border border-cream/20 lg:block"

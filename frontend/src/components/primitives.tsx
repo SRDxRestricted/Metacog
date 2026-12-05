@@ -113,14 +113,10 @@ export function ParallaxPhoto({ src, alt, className = "", strength = 30 }: Paral
         className="pointer-events-none absolute inset-0"
         style={{
           backgroundImage:
-            "linear-gradient(180deg, rgba(22,17,15,0.55) 0%, rgba(0,0,0,0.12) 44%, rgba(0,0,0,0.72) 100%)",
+            "linear-gradient(180deg, color-mix(in srgb, var(--color-espresso) 55%, transparent) 0%, color-mix(in srgb, var(--color-espresso) 12%, transparent) 44%, color-mix(in srgb, var(--color-espresso) 72%, transparent) 100%)",
         }}
       />
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0"
-        style={{ backgroundColor: "#c6a585", mixBlendMode: "soft-light", opacity: 0.28 }}
-      />
+      <div aria-hidden="true" className="photo-wash pointer-events-none absolute inset-0" />
     </div>
   );
 }
