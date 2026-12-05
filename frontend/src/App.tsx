@@ -1,15 +1,96 @@
+import { useEffect, useState } from "react";
+import { AssistantPage } from "./components/AssistantPage";
+import { AuthPage } from "./components/AuthPage";
 import { FinalCta } from "./components/FinalCta";
 import { Footer } from "./components/Footer";
 import { Hero } from "./components/Hero";
 import { HowItWorks } from "./components/HowItWorks";
 import { InterviewStudio } from "./components/InterviewStudio";
+import { InterviewStudioPage } from "./components/InterviewStudioPage";
 import { KnowledgeHub } from "./components/KnowledgeHub";
+import { KnowledgeHubPage } from "./components/KnowledgeHubPage";
 import { LearningAssistant } from "./components/LearningAssistant";
 import { Nav } from "./components/Nav";
 import { Problem } from "./components/Problem";
 import { SkillIntelligence } from "./components/SkillIntelligence";
+import { WorkspaceChat } from "./components/WorkspaceChat";
+
+type Route =
+  | { page: "home" }
+  | { page: "auth" }
+  | { page: "hub" }
+  | { page: "workspace"; workspaceId: string }
+  | { page: "studio" }
+  | { page: "assistant" };
+
+function parseRoute(hash: string): Route {
+  if (hash.startsWith("#/auth")) {
+    return { page: "auth" };
+  }
+
+  if (hash === "#/knowledge" || hash === "#/knowledge/") {
+    return { page: "hub" };
+  }
+
+  if (hash === "#/interview" || hash === "#/interview/") {
+    return { page: "studio" };
+  }
+
+  if (hash === "#/assistant" || hash === "#/assistant/") {
+    return { page: "assistant" };
+  }
+
+  const workspace = hash.match(/^#\/knowledge\/([^/?#]+)/);
+
+  if (workspace && workspace[1]) {
+    return { page: "workspace", workspaceId: workspace[1] };
+  }
+
+  return { page: "home" };
+}
+
+function useHashRoute() {
+  const [hash, setHash] = useState(() => window.location.hash);
+
+  useEffect(() => {
+    const onHashChange = () => setHash(window.location.hash);
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
+
+  return hash;
+}
 
 export default function App() {
+  const hash = useHashRoute();
+  const route = parseRoute(hash);
+
+  useEffect(() => {
+    if (route.page !== "home") {
+      window.scrollTo(0, 0);
+    }
+  }, [route.page, hash]);
+
+  if (route.page === "auth") {
+    return <AuthPage />;
+  }
+
+  if (route.page === "hub") {
+    return <KnowledgeHubPage />;
+  }
+
+  if (route.page === "workspace") {
+    return <WorkspaceChat workspaceId={route.workspaceId} />;
+  }
+
+  if (route.page === "studio") {
+    return <InterviewStudioPage />;
+  }
+
+  if (route.page === "assistant") {
+    return <AssistantPage />;
+  }
+
   return (
     <div className="grain relative min-h-screen bg-ink text-bone">
       <a

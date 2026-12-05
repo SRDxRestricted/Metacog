@@ -10,7 +10,7 @@ const PRODUCT_LINKS = [
 const EXPLORE_LINKS = [
   { label: "The Problem", href: "#problem" },
   { label: "How it works", href: "#how-it-works" },
-  { label: "Get started", href: "#get-started" },
+  { label: "Get started", href: "#/auth" },
 ];
 
 export function Footer() {

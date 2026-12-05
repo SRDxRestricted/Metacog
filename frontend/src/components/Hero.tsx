@@ -98,7 +98,7 @@ export function Hero() {
             </Reveal>
             <Reveal delay={0.54} className="sm:col-span-5 sm:justify-self-end">
               <div className="flex flex-wrap items-center gap-3">
-                <Action href="#get-started">Get started</Action>
+                <Action href="#/auth">Get started</Action>
                 <Action href="#how-it-works" variant="outline">
                   How it works
                 </Action>

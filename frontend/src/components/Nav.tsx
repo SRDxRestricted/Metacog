@@ -4,9 +4,9 @@ import { EASE, Shell } from "./primitives";
 
 const LINKS = [
   { label: "The Problem", href: "#problem" },
-  { label: "Knowledge Hub", href: "#knowledge" },
-  { label: "Assistant", href: "#assistant" },
-  { label: "Interview Studio", href: "#interview" },
+  { label: "Knowledge Hub", href: "#/knowledge" },
+  { label: "Assistant", href: "#/assistant" },
+  { label: "Interview Studio", href: "#/interview" },
   { label: "Skills", href: "#skills" },
 ];
 
@@ -78,7 +78,7 @@ export function Nav() {
 
         <div className="flex items-center gap-2">
           <a
-            href="#get-started"
+            href="#/auth"
             className="hidden items-center gap-2 bg-cream px-5 py-3 font-mono text-[10px] uppercase tracking-[0.24em] text-ink transition-colors duration-300 hover:bg-linen sm:inline-flex"
           >
             Get started
@@ -125,7 +125,7 @@ export function Nav() {
                   </a>
                 ))}
                 <a
-                  href="#get-started"
+                  href="#/auth"
                   onClick={() => setOpen(false)}
                   className="mt-6 inline-flex items-center justify-center gap-2 bg-cream px-5 py-4 font-mono text-[10px] uppercase tracking-[0.24em] text-ink"
                 >

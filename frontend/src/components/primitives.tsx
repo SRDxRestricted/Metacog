@@ -53,6 +53,9 @@ export function Reveal({ children, delay = 0, distance = 26, className = "" }: R
   );
 }
 
+export const FIELD_CLASS =
+  "w-full border border-sand/25 bg-ink px-4 py-3 text-sm text-bone placeholder:text-taupe/60 transition-colors duration-300 focus:border-cream/60 focus:outline-none";
+
 const ACTION_STYLES = {
   solid: "bg-cream text-ink hover:bg-linen",
   outline: "border border-sand/50 text-bone hover:border-cream/70 hover:bg-cream/10",
