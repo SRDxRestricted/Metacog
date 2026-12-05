@@ -79,6 +79,8 @@ from src.embedding_service import EMBEDDING_DIMENSION
 
 __all__ = [
     "Base",
+    "CHAT_SESSIONS_TABLE",
+    "ChatSessionRecord",
     "ChunkRecord",
     "DEFAULT_DOCUMENT_STATUS",
     "DEFAULT_INGESTION_JOB_STATUS",
@@ -132,6 +134,9 @@ DOCUMENT_STATUSES = ("pending", "processing", "indexed", "failed")
 #: Status a document gets when the caller does not name one: uploaded but not
 #: yet processed, which is the only safe default (it never claims retrievability).
 DEFAULT_DOCUMENT_STATUS = "pending"
+
+#: Table holding one row per chat conversation inside a workspace.
+CHAT_SESSIONS_TABLE = "chat_sessions"
 
 #: Table holding one row per ingestion attempt for a document.
 DOCUMENT_INGESTION_JOBS_TABLE = "document_ingestion_jobs"
@@ -342,6 +347,12 @@ class UserRecord(Base):
         back_populates="uploader",
     )
 
+    # Reverse side of ``ChatSessionRecord.user``; no column, so no DDL.
+    chat_sessions: Mapped[list[ChatSessionRecord]] = relationship(
+        "ChatSessionRecord",
+        back_populates="user",
+    )
+
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return f"<UserRecord {self.id!s} {self.email!r}>"
 
@@ -407,6 +418,12 @@ class WorkspaceRecord(Base):
     # Reverse side of ``DocumentRecord.workspace``; no column, so no DDL.
     documents: Mapped[list[DocumentRecord]] = relationship(
         "DocumentRecord",
+        back_populates="workspace",
+    )
+
+    # Reverse side of ``ChatSessionRecord.workspace``; no column, so no DDL.
+    chat_sessions: Mapped[list[ChatSessionRecord]] = relationship(
+        "ChatSessionRecord",
         back_populates="workspace",
     )
 
@@ -771,6 +788,106 @@ class DocumentIngestionJobRecord(Base):
         return (
             f"<DocumentIngestionJobRecord {self.id!s} document={self.document_id!s} "
             f"status={self.status!r} stage={self.current_stage!r}>"
+        )
+
+
+class ChatSessionRecord(Base):
+    """One chat conversation inside a workspace — the header, not the messages.
+
+    Design notes
+    ------------
+    * **A session belongs to both a workspace and a user.** ``workspace_id``
+      scopes retrieval: a chat may only answer from the documents of its own
+      workspace. ``user_id`` records who owns the conversation, so "my chats"
+      is one indexed column and sharing a workspace never exposes another
+      person's history. Both columns are NOT NULL: a session with no workspace
+      would have nothing to search, and one with no user would be unattributed.
+    * **``title`` is nullable ``varchar(255)``.** A session is created the
+      moment the user opens the composer, before there is a first question to
+      summarise, so "no title yet" has to be representable. A title is a label
+      for the sidebar, not a key, so it is neither unique nor required.
+    * **``created_at`` is ``timestamptz`` with a server default.**
+      ``CURRENT_TIMESTAMP`` is correct even when the writer forgets it, and the
+      time zone keeps ordering unambiguous. There is deliberately no
+      ``updated_at``: the last activity of a conversation is
+      ``max(chat_messages.created_at)`` once that table exists, and a copy here
+      would have to be maintained on every message insert and could drift.
+    * **No messages live here.** ``chat_messages`` and
+      ``chat_message_sources`` are separate tables created later; this table is
+      the parent they will point at. Keeping the header and the turns apart is
+      what lets a conversation be listed without reading its transcript.
+    * **Nothing is cascade-deleted.** Both foreign keys use the default
+      ``NO ACTION``, matching ``workspaces``, ``workspace_members`` and
+      ``documents``. Chat history is user content: deleting a workspace or a
+      user that still has conversations is refused rather than silently wiping
+      the transcript, and removing such a workspace is a deliberate two-step
+      (delete the sessions, then the workspace). Note that ``users.id`` itself
+      cascades from ``auth.users`` (``0006``) — deleting an auth user will be
+      refused here while any session survives, which is the intended guard.
+    * **Both foreign keys are indexed.** PostgreSQL does not index foreign
+      keys, and every chat query filters on one of them: "sessions in this
+      workspace" (the sidebar of a workspace) and "this user's sessions".
+      They are also what the ``NO ACTION`` delete checks scan.
+    * **Workspace membership is not enforced by a composite foreign key.**
+      ``(workspace_id, user_id)`` exists in ``workspace_members``, so a
+      composite FK to it would guarantee the user may read the workspace, but
+      it would also forbid sessions for a user removed from the workspace (their
+      history would have to be deleted first) and it would make the *creator* of
+      a workspace unable to chat until a membership row was written. Access is
+      a policy decision the API applies per request; this table records the
+      facts.
+    """
+
+    __tablename__ = CHAT_SESSIONS_TABLE
+    __table_args__ = (
+        Index("ix_chat_sessions_workspace_id", "workspace_id"),
+        Index("ix_chat_sessions_user_id", "user_id"),
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        primary_key=True,
+        server_default=text("gen_random_uuid()"),
+    )
+    workspace_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey(
+            "workspaces.id",
+            name="fk_chat_sessions_workspace_id_workspaces",
+            ondelete="NO ACTION",
+        ),
+        nullable=False,
+    )
+    user_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey(
+            "users.id",
+            name="fk_chat_sessions_user_id_users",
+            ondelete="NO ACTION",
+        ),
+        nullable=False,
+    )
+    #: Sidebar label; NULL until the first question is summarised.
+    title: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=text("CURRENT_TIMESTAMP"),
+        nullable=False,
+    )
+
+    workspace: Mapped[WorkspaceRecord] = relationship(
+        "WorkspaceRecord",
+        back_populates="chat_sessions",
+    )
+    user: Mapped[UserRecord] = relationship(
+        "UserRecord",
+        back_populates="chat_sessions",
+    )
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return (
+            f"<ChatSessionRecord {self.id!s} workspace={self.workspace_id!s} "
+            f"title={self.title!r}>"
         )
 
 
