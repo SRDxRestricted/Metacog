@@ -1,8 +1,8 @@
 """Unit tests for :mod:`src.pdf_extractor`.
 
-Run from the project root:
+Run from the rag/ module root:
 
-    .venv/Scripts/python -m unittest discover -s tests -t . -v
+    ../.venv/Scripts/python -m unittest discover -s tests -t . -v
 
 Fixtures are generated on the fly with PyMuPDF, so no binary files are needed.
 """

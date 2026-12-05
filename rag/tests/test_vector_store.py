@@ -6,7 +6,7 @@ application database named by ``DATABASE_URL``. They drop and recreate the
 ``chunks`` table, so the target must be a throwaway/test database.
 
     TEST_DATABASE_URL=postgresql+psycopg://user:pass@localhost:5432/metacog_test \
-      .venv/Scripts/python -m unittest discover -s tests -t . -v
+      ../.venv/Scripts/python -m unittest discover -s tests -t . -v
 """
 
 from __future__ import annotations

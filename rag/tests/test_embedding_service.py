@@ -1,8 +1,8 @@
 """Unit tests for :mod:`src.embedding_service`.
 
-Run from the project root:
+Run from the rag/ module root:
 
-    .venv/Scripts/python -m unittest discover -s tests -t . -v
+    ../.venv/Scripts/python -m unittest discover -s tests -t . -v
 
 The first run downloads ``all-MiniLM-L6-v2`` (~90 MB) into the Hugging Face
 cache; later runs are offline and take a few seconds.

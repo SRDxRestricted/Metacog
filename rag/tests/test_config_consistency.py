@@ -8,7 +8,7 @@ trust it and a change to one default cannot silently miss the other.
 It reads only the template (never ``.env``) and imports no model, so it is
 fast and needs no network.
 
-    .venv/Scripts/python -m unittest discover -s tests -t . -v
+    ../.venv/Scripts/python -m unittest discover -s tests -t . -v
 """
 
 from __future__ import annotations
@@ -23,7 +23,8 @@ from src.chunking import (
 )
 from src.embedding_service import EMBEDDING_DIMENSION, EMBEDDING_MODEL_NAME
 
-ENV_EXAMPLE = Path(__file__).resolve().parent.parent / ".env.example"
+# The template and the venv stay at the repository root, two levels up.
+ENV_EXAMPLE = Path(__file__).resolve().parents[2] / ".env.example"
 
 
 def env_values(path: Path = ENV_EXAMPLE) -> dict[str, str]:

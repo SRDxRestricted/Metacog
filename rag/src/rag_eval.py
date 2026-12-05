@@ -172,7 +172,7 @@ __all__ = [
     "tokenize",
 ]
 
-#: Where the shipped answer benchmark lives, relative to the repository root.
+#: Where the shipped answer benchmark lives, relative to the rag/ module root.
 DEFAULT_GENERATION_DATASET_PATH = Path("eval/generation_queries.json")
 
 #: Share of a claim's content tokens that must occur in the context for the

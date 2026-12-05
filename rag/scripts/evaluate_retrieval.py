@@ -8,7 +8,7 @@ stage 5 semantic retrieval, stage 6 hybrid retrieval and, unless
 ``--no-rerank`` is given, stage 7 hybrid retrieval reranked by a
 cross-encoder.
 
-    .venv/Scripts/python scripts/evaluate_retrieval.py
+    ../.venv/Scripts/python scripts/evaluate_retrieval.py
 
 The corpus (`data/sample.pdf`) is git-ignored, like everything under `data/`.
 If it is missing, place the PDF the dataset was labelled on (its SHA-256 is in
@@ -30,7 +30,7 @@ import sys
 import time
 from pathlib import Path
 
-# Running a script puts scripts/ on sys.path, not the repository root.
+# Running a script puts scripts/ on sys.path, not the module root (rag/).
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
@@ -157,7 +157,7 @@ def ensure_ingested(
         if connection.scalar(sa.text("SELECT to_regclass('chunks')")) is None:
             raise RuntimeError(
                 "the chunks table does not exist; run "
-                "`.venv/Scripts/python -m alembic upgrade head` first"
+                "`../.venv/Scripts/python -m alembic upgrade head` first"
             )
         if reset:
             connection.execute(
@@ -236,10 +236,10 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "examples:\n"
-            "  .venv/Scripts/python scripts/evaluate_retrieval.py\n"
-            "  .venv/Scripts/python scripts/evaluate_retrieval.py --k 3 --json results.json\n"
-            "  .venv/Scripts/python scripts/evaluate_retrieval.py --skip-ingest\n"
-            "  .venv/Scripts/python scripts/evaluate_retrieval.py --no-rerank\n"
+            "  ../.venv/Scripts/python scripts/evaluate_retrieval.py\n"
+            "  ../.venv/Scripts/python scripts/evaluate_retrieval.py --k 3 --json results.json\n"
+            "  ../.venv/Scripts/python scripts/evaluate_retrieval.py --skip-ingest\n"
+            "  ../.venv/Scripts/python scripts/evaluate_retrieval.py --no-rerank\n"
         ),
     )
     parser.add_argument(

@@ -3,7 +3,8 @@
 The schema comes from ``src.database.Base.metadata`` — the same metadata the
 application uses — and the database URL comes from ``DATABASE_URL``, never
 from ``alembic.ini``, so no credentials are committed and local/deployed runs
-need no per-environment edit of tracked files.
+need no per-environment edit of tracked files. Migrations run from ``rag/``
+(``../.venv/Scripts/python -m alembic upgrade head``).
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ from pathlib import Path
 from alembic import context
 from sqlalchemy import engine_from_config, pool
 
-# Make ``src`` importable when alembic is run from the project root.
+# Make ``src`` importable when alembic is run from the rag module root.
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))

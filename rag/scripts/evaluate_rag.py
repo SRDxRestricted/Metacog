@@ -9,7 +9,7 @@ failure tags and per-stage latency. It also runs the stage-5, stage-6 and
 stage-7 retrievers over the same labelled subset, so an end-to-end answer score
 can be read next to the retrieval baseline it inherits.
 
-    .venv/Scripts/python scripts/evaluate_rag.py
+    ../.venv/Scripts/python scripts/evaluate_rag.py
 
 Nothing here changes retrieval, reranking or answer generation: the pipeline
 is constructed from the same classes with their own defaults, and the
@@ -31,7 +31,7 @@ import sys
 import time
 from pathlib import Path
 
-# Running a script puts scripts/ on sys.path, not the repository root.
+# Running a script puts scripts/ on sys.path, not the module root (rag/).
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = Path(__file__).resolve().parent
 for entry in (REPO_ROOT, SCRIPTS_DIR):
@@ -81,11 +81,11 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "examples:\n"
-            "  .venv/Scripts/python scripts/evaluate_rag.py\n"
-            "  .venv/Scripts/python scripts/evaluate_rag.py --skip-ingest "
+            "  ../.venv/Scripts/python scripts/evaluate_rag.py\n"
+            "  ../.venv/Scripts/python scripts/evaluate_rag.py --skip-ingest "
             "--json rag_results.json\n"
-            "  .venv/Scripts/python scripts/evaluate_rag.py --k 3 --candidate-k 30\n"
-            "  .venv/Scripts/python scripts/evaluate_rag.py --no-baselines\n"
+            "  ../.venv/Scripts/python scripts/evaluate_rag.py --k 3 --candidate-k 30\n"
+            "  ../.venv/Scripts/python scripts/evaluate_rag.py --no-baselines\n"
         ),
     )
     parser.add_argument(

@@ -1,8 +1,8 @@
 """Unit tests for :mod:`src.chunking`.
 
-Run from the project root:
+Run from the rag/ module root:
 
-    .venv/Scripts/python -m unittest discover -s tests -t . -v
+    ../.venv/Scripts/python -m unittest discover -s tests -t . -v
 """
 
 from __future__ import annotations

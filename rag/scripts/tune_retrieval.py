@@ -3,10 +3,10 @@
 One variable at a time, over the labelled datasets, against the stage-5, stage-6
 and stage-7 baselines which stay untouched:
 
-    .venv/Scripts/python scripts/tune_retrieval.py
-    .venv/Scripts/python scripts/tune_retrieval.py --diagnose
-    .venv/Scripts/python scripts/tune_retrieval.py --geometry
-    .venv/Scripts/python scripts/tune_retrieval.py --stage9 --variant "Hybrid relaxed keyword (or)"
+    ../.venv/Scripts/python scripts/tune_retrieval.py
+    ../.venv/Scripts/python scripts/tune_retrieval.py --diagnose
+    ../.venv/Scripts/python scripts/tune_retrieval.py --geometry
+    ../.venv/Scripts/python scripts/tune_retrieval.py --stage9 --variant "Hybrid relaxed keyword (or)"
 
 Every mode verifies the corpus and the labels, ingests the corpus at the
 recorded chunk geometry if the database does not hold it yet, and then:
@@ -40,7 +40,7 @@ import sys
 import time
 from pathlib import Path
 
-# Running a script puts scripts/ on sys.path, not the repository root.
+# Running a script puts scripts/ on sys.path, not the module root (rag/).
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
@@ -614,10 +614,10 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "examples:\n"
-            "  .venv/Scripts/python scripts/tune_retrieval.py\n"
-            "  .venv/Scripts/python scripts/tune_retrieval.py --diagnose\n"
-            "  .venv/Scripts/python scripts/tune_retrieval.py --geometry\n"
-            "  .venv/Scripts/python scripts/tune_retrieval.py --stage9 \\\n"
+            "  ../.venv/Scripts/python scripts/tune_retrieval.py\n"
+            "  ../.venv/Scripts/python scripts/tune_retrieval.py --diagnose\n"
+            "  ../.venv/Scripts/python scripts/tune_retrieval.py --geometry\n"
+            "  ../.venv/Scripts/python scripts/tune_retrieval.py --stage9 \\\n"
             "      --variant 'Hybrid relaxed keyword (or)'\n"
         ),
     )

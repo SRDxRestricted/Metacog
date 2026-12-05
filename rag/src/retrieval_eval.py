@@ -87,7 +87,7 @@ __all__ = [
 #: Questions scored per query when the caller does not choose a cut-off.
 DEFAULT_K = 5
 
-#: Where the shipped benchmark lives, relative to the repository root.
+#: Where the shipped benchmark lives, relative to the rag/ module root.
 DEFAULT_DATASET_PATH = Path("eval/retrieval_queries.json")
 
 #: ``document_id:page_number:chunk_index`` — the citation handle used as a label.
