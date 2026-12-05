@@ -71,7 +71,7 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import CITEXT, TSVECTOR, UUID as PGUUID
+from sqlalchemy.dialects.postgresql import CITEXT, JSONB, TSVECTOR, UUID as PGUUID
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -80,7 +80,11 @@ from src.embedding_service import EMBEDDING_DIMENSION
 __all__ = [
     "Base",
     "ChunkRecord",
+    "DEFAULT_DOCUMENT_STATUS",
     "DEFAULT_WORKSPACE_ROLE",
+    "DOCUMENT_STATUSES",
+    "DOCUMENTS_TABLE",
+    "DocumentRecord",
     "UserRecord",
     "WORKSPACE_ROLES",
     "WorkspaceMemberRecord",
@@ -107,6 +111,22 @@ WORKSPACES_TABLE = "workspaces"
 
 #: Table holding one row per (workspace, user) membership.
 WORKSPACE_MEMBERS_TABLE = "workspace_members"
+
+#: Table holding one row per uploaded document.
+DOCUMENTS_TABLE = "documents"
+
+#: Where a document sits in the ingestion pipeline. Nothing in the application
+#: wrote a status before this table existed, so these are the stages the
+#: pipeline actually has: ``pending`` (row created, file not yet processed),
+#: ``processing`` (extraction/chunking/embedding running), ``indexed`` (chunks
+#: written and retrievable), ``failed`` (ingestion aborted; ``metadata`` says
+#: why). The CHECK constraint on ``documents.status`` is built from this tuple,
+#: so adding a state is a migration that changes both together.
+DOCUMENT_STATUSES = ("pending", "processing", "indexed", "failed")
+
+#: Status a document gets when the caller does not name one: uploaded but not
+#: yet processed, which is the only safe default (it never claims retrievability).
+DEFAULT_DOCUMENT_STATUS = "pending"
 
 #: Roles a workspace member may hold: ``owner`` created the workspace,
 #: ``admin`` manages its members, ``member`` reads and contributes. The CHECK
@@ -267,6 +287,12 @@ class UserRecord(Base):
         back_populates="user",
     )
 
+    # Reverse side of ``DocumentRecord.uploader``; no column, so no DDL.
+    documents: Mapped[list[DocumentRecord]] = relationship(
+        "DocumentRecord",
+        back_populates="uploader",
+    )
+
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return f"<UserRecord {self.id!s} {self.email!r}>"
 
@@ -326,6 +352,12 @@ class WorkspaceRecord(Base):
     # Reverse side of ``WorkspaceMemberRecord.workspace``; no column, no DDL.
     memberships: Mapped[list[WorkspaceMemberRecord]] = relationship(
         "WorkspaceMemberRecord",
+        back_populates="workspace",
+    )
+
+    # Reverse side of ``DocumentRecord.workspace``; no column, so no DDL.
+    documents: Mapped[list[DocumentRecord]] = relationship(
+        "DocumentRecord",
         back_populates="workspace",
     )
 
@@ -420,6 +452,142 @@ class WorkspaceMemberRecord(Base):
         return (
             f"<WorkspaceMemberRecord workspace={self.workspace_id!s} "
             f"user={self.user_id!s} role={self.role!r}>"
+        )
+
+
+class DocumentRecord(Base):
+    """One uploaded document: the file a workspace added and its ingest status.
+
+    Design notes
+    ------------
+    * **``rag_key`` is the natural, globally unique key.** It is the string
+      that ``chunks.document_id`` already holds (the chunker defaults to the
+      file stem, so ``handbook.pdf`` becomes ``handbook`` and its chunks are
+      ``handbook:1:1``…). ``uq_documents_rag_key`` is what makes ingestion
+      idempotent: re-uploading the same source cannot create a second row for
+      the same citation handle, and the constraint — not application code —
+      guarantees it.
+    * **``rag_key`` is globally unique, not unique per workspace.** A citation
+      is just ``document_id:page:index`` with no workspace in it, so two rows
+      sharing a key would make a retrieved chunk attribute its source
+      ambiguously. Uniqueness across the table is what keeps that citation
+      resolvable to exactly one document.
+    * **There is deliberately no foreign key from ``chunks.document_id`` to
+      ``rag_key``.** ``chunks`` predates this table and holds rows from the
+      evaluation corpus (``sample``, ``tune``) with no uploaded document
+      behind them; adding the constraint would reject those rows and break
+      existing retrieval. The link stays by value, and ``rag_key`` is indexed
+      unique so that lookup is cheap.
+    * **The primary key is a generated UUID**, like ``workspaces``: ``id`` is
+      what the API, storage paths and future job rows will refer to, while
+      ``rag_key`` is the stable ingestion handle. Both are needed — one is
+      opaque, the other is the citation prefix.
+    * **``workspace_id`` is NOT NULL** — a document always belongs to the
+      workspace that owns it, so retrieval can be scoped with one column and
+      no nullable branch. ``uploaded_by`` is NOT NULL for attribution, so
+      "who added this" never requires reading ``chunks``.
+    * **Both foreign keys use the default ``NO ACTION`` rule**, matching
+      ``workspaces`` and ``workspace_members``. Deleting a workspace or a user
+      that still has documents is refused rather than silently cascading the
+      loss of the files and their chunks; ``NO ACTION`` also means PostgreSQL
+      makes no implicit change to ``chunks``. A deliberate cleanup path (cascade
+      plus chunk deletion, or a move to another workspace) is a future
+      migration, not an accident of a default.
+    * **``metadata`` is JSONB and free-form on purpose.** Page counts, OCR
+      warnings, error messages and extractor settings differ per format, so
+      they live in one column instead of a new column per extractor. It is
+      nullable: an uploaded-but-unprocessed row has nothing to say yet.
+    * **The Python attribute is ``doc_metadata``, not ``metadata``.**
+      ``Base.metadata`` is SQLAlchemy's registry of tables; a column attribute
+      of that name on a mapped class would shadow it. The database column is
+      still called ``metadata``.
+    * **``status`` is constrained by the database.** ``ck_documents_status_valid``
+      allows only :data:`DOCUMENT_STATUSES`, so a typo or a stray API value
+      cannot store a state nothing understands, and ``indexed`` can never be
+      confused with ``failed``. The default is :data:`DEFAULT_DOCUMENT_STATUS`
+      (``'pending'``), which claims nothing about retrievability.
+    * **``updated_at`` has a server default but no trigger.** It is set to
+      ``CURRENT_TIMESTAMP`` on insert so the column is never NULL; a state
+      transition writes a new value explicitly, which keeps the writer in
+      charge of what "updated" means.
+    """
+
+    __tablename__ = DOCUMENTS_TABLE
+    __table_args__ = (
+        UniqueConstraint("rag_key", name="uq_documents_rag_key"),
+        CheckConstraint(
+            "status IN ("
+            + ", ".join(repr(status) for status in DOCUMENT_STATUSES)
+            + ")",
+            name="ck_documents_status_valid",
+        ),
+        Index("ix_documents_workspace_id", "workspace_id"),
+        Index("ix_documents_uploaded_by", "uploaded_by"),
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        primary_key=True,
+        server_default=text("gen_random_uuid()"),
+    )
+    workspace_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey(
+            "workspaces.id",
+            name="fk_documents_workspace_id_workspaces",
+            ondelete="NO ACTION",
+        ),
+        nullable=False,
+    )
+    uploaded_by: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey(
+            "users.id",
+            name="fk_documents_uploaded_by_users",
+            ondelete="NO ACTION",
+        ),
+        nullable=False,
+    )
+    #: Citation prefix shared with ``chunks.document_id``; globally unique.
+    rag_key: Mapped[str] = mapped_column(String(255), nullable=False)
+    #: Original file name as the user uploaded it (display only).
+    file_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    #: Where the bytes live (object-storage key); ``TEXT`` so no path is cut off.
+    storage_key: Mapped[str] = mapped_column(Text, nullable=False)
+    mime_type: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    status: Mapped[str] = mapped_column(
+        String(50),
+        nullable=False,
+        server_default=text(f"'{DEFAULT_DOCUMENT_STATUS}'"),
+    )
+    # Column is ``metadata``; the attribute avoids clashing with Base.metadata.
+    doc_metadata: Mapped[dict | None] = mapped_column(
+        "metadata", JSONB, nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=text("CURRENT_TIMESTAMP"),
+        nullable=False,
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=text("CURRENT_TIMESTAMP"),
+        nullable=False,
+    )
+
+    workspace: Mapped[WorkspaceRecord] = relationship(
+        "WorkspaceRecord",
+        back_populates="documents",
+    )
+    uploader: Mapped[UserRecord] = relationship(
+        "UserRecord",
+        back_populates="documents",
+    )
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return (
+            f"<DocumentRecord {self.rag_key!r} workspace={self.workspace_id!s} "
+            f"status={self.status!r}>"
         )
 
 
