@@ -2,6 +2,44 @@ import type { Workspace } from "./workspaces";
 
 export type Citation = { source: string; page: number };
 export type Depth = "plain" | "standard" | "deeper";
+export type ModeId = "explanation" | "quiz" | "cards" | "adaptation";
+
+export const MODES: {
+  id: ModeId;
+  index: string;
+  title: string;
+  verb: string;
+  body: string;
+}[] = [
+  {
+    id: "explanation",
+    index: "01",
+    title: "Explanation",
+    verb: "Generate explanation",
+    body: "One passage, three depths, the citation kept.",
+  },
+  {
+    id: "quiz",
+    index: "02",
+    title: "Quiz",
+    verb: "Generate quiz",
+    body: "Three questions from the same page.",
+  },
+  {
+    id: "cards",
+    index: "03",
+    title: "Flashcards",
+    verb: "Generate flashcards",
+    body: "Four cards, with the passage on the back.",
+  },
+  {
+    id: "adaptation",
+    index: "04",
+    title: "Adaptation",
+    verb: "Generate adaptation",
+    body: "The missed card returns before anything new.",
+  },
+];
 
 export const DEPTHS: { id: Depth; label: string }[] = [
   { id: "plain", label: "Plain" },
