@@ -90,6 +90,7 @@ __all__ = [
     "ChunkRecord",
     "DEFAULT_DOCUMENT_STATUS",
     "DEFAULT_INGESTION_JOB_STATUS",
+    "DEFAULT_QUIZ_STATUS",
     "DEFAULT_WORKSPACE_ROLE",
     "DOCUMENT_INGESTION_JOBS_TABLE",
     "DOCUMENT_STATUSES",
@@ -98,6 +99,9 @@ __all__ = [
     "DocumentRecord",
     "INGESTION_JOB_STATUSES",
     "INGESTION_STAGES",
+    "QUIZZES_TABLE",
+    "QUIZ_STATUSES",
+    "QuizRecord",
     "UserRecord",
     "WORKSPACE_ROLES",
     "WorkspaceMemberRecord",
@@ -149,6 +153,28 @@ CHAT_MESSAGES_TABLE = "chat_messages"
 
 #: Table joining a chat message to the chunks its answer was grounded in.
 CHAT_MESSAGE_SOURCES_TABLE = "chat_message_sources"
+
+#: Table holding one row per quiz a workspace owns.
+QUIZZES_TABLE = "quizzes"
+
+#: Quiz lifecycle states: ``draft`` (created, its questions are not final yet),
+#: ``active`` (answerable — its questions are set), ``archived`` (retired and
+#: hidden, but kept so its questions and attempts stay readable).
+#:
+#: These are the vocabulary this application gets, and the CHECK constraint on
+#: ``quizzes.status`` is built from this tuple, so adding a state is a migration
+#: that changes both together.
+#:
+#: Note what is *not* here: there is no ``completed``. A quiz can be attempted
+#: more than once, so "finished" is a fact about one run, not about the quiz —
+#: that lives on ``quiz_attempts`` (``started_at`` / ``submitted_at`` / score),
+#: exactly as `chat_sessions` keeps no ``updated_at`` because activity is a fact
+#: about the messages.
+QUIZ_STATUSES = ("draft", "active", "archived")
+
+#: Status a quiz gets when the caller does not name one: existing, but with no
+#: questions to answer yet, so it cannot be mistaken for one ready to take.
+DEFAULT_QUIZ_STATUS = "draft"
 
 #: Roles a message may carry. These are the names the application already uses:
 #: ``src/llm_service.py`` sends ``{"role": "system"|"user"}`` and reads the
@@ -380,6 +406,12 @@ class UserRecord(Base):
         back_populates="user",
     )
 
+    # Reverse side of ``QuizRecord.creator``; no column, so no DDL.
+    quizzes: Mapped[list[QuizRecord]] = relationship(
+        "QuizRecord",
+        back_populates="creator",
+    )
+
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return f"<UserRecord {self.id!s} {self.email!r}>"
 
@@ -451,6 +483,12 @@ class WorkspaceRecord(Base):
     # Reverse side of ``ChatSessionRecord.workspace``; no column, so no DDL.
     chat_sessions: Mapped[list[ChatSessionRecord]] = relationship(
         "ChatSessionRecord",
+        back_populates="workspace",
+    )
+
+    # Reverse side of ``QuizRecord.workspace``; no column, so no DDL.
+    quizzes: Mapped[list[QuizRecord]] = relationship(
+        "QuizRecord",
         back_populates="workspace",
     )
 
@@ -1152,6 +1190,143 @@ class ChatMessageSourceRecord(Base):
         return (
             f"<ChatMessageSourceRecord message={self.message_id!s} "
             f"chunk={self.chunk_id} rank={self.rank}>"
+        )
+
+
+class QuizRecord(Base):
+    """One quiz inside a workspace — the header, not its questions.
+
+    A quiz is generated from the documents of its workspace and then answered;
+    this table holds the thing that is named, listed and opened. The questions
+    themselves (`questions`, `question_options`), the evidence they cite
+    (`quiz_question_sources`) and each run through them (`quiz_attempts`,
+    `quiz_attempt_answers`) are separate tables with their own foreign keys.
+
+    Design notes
+    ------------
+    * **A quiz belongs to a workspace and was created by a user.**
+      ``workspace_id`` is what scopes it: a quiz may only draw on, and be read
+      in, that workspace. ``created_by`` records the person who generated it —
+      the join to ``auth.users``-aligned ``public.users`` means it is the same
+      UUID a signed-in request carries in ``sub``, so "my quizzes" is one
+      column and an author is always a real account. Both are NOT NULL: a quiz
+      with no workspace would have nothing to generate from, and one with no
+      author would be unattributed.
+    * **``title`` is required.** Unlike a chat session, which is created when
+      the composer opens and therefore needs an empty state, a quiz is created
+      *after* a topic is chosen — the title is the topic the user picked, and it
+      is what a list of quizzes shows. It is a label, not a key: not unique.
+    * **``status`` is constrained by the database** to :data:`QUIZ_STATUSES`
+      (``draft``, ``active``, ``archived``), so a typo or a stray API value
+      cannot store a state nothing understands, and the CHECK is built from the
+      same tuple the Python side uses. The default is
+      :data:`DEFAULT_QUIZ_STATUS` (``'draft'``): a row that exists is not yet
+      answerable. Completion is deliberately not a quiz state — see
+      :data:`QUIZ_STATUSES`.
+    * **``settings`` is JSONB and holds configuration, not content.**
+      ``difficulty``, ``question_count``, ``time_limit_seconds``,
+      ``source_document_ids``, ``question_types``, whether explanations or
+      citations are required — the knobs a generation call reads and the UI
+      shows. The **questions, options and answers are not stored here**: they
+      are rows in `questions` / `question_options`, so they can be keyed,
+      graded, cited and queried one at a time. A JSONB blob would make every
+      one of those a scan and would let a mistyped key silently mean nothing.
+      Nullable because a caller may create a quiz before choosing settings, and
+      ``{}`` would then claim settings were chosen.
+    * **Both foreign keys are ``NO ACTION``, matching ``documents`` and
+      ``chat_sessions``.** A quiz is user content: deleting a workspace (or a
+      user) that still holds quizzes is refused rather than silently deleting
+      generated questions and attempt history. Removing such a workspace stays
+      a deliberate two-step, and this table never becomes the thing that wipes
+      an authored quiz by accident.
+    * **Both foreign keys are indexed.** PostgreSQL does not index foreign
+      keys, and the two queries that matter filter on them: the quiz list of a
+      workspace (and its cascade/delete check) and "quizzes I created".
+    * **Access is membership, not ownership.** ``created_by`` is attribution;
+      who may read or write a quiz is decided by ``workspace_members``: the
+      creator of the workspace, an ``owner``/``admin`` and an ordinary
+      ``member`` all reach the quizzes of the workspace through their
+      membership row. There is deliberately **no composite foreign key to
+      ``workspace_members``**: that would forbid a quiz whose author was later
+      removed from the workspace (the quiz would have to be deleted with them)
+      and would stop the workspace creator, who has no membership row unless
+      one is written, from making a quiz at all. Policy is applied per request
+      by the API; this table records the facts.
+    * **``updated_at`` has a server default but no trigger.** It is set on
+      insert so the column is never NULL, and a status or settings change
+      writes a new value explicitly — the same rule ``documents`` follows, so
+      the writer that knows what changed is the one that stamps it.
+    """
+
+    __tablename__ = QUIZZES_TABLE
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ("
+            + ", ".join(repr(status) for status in QUIZ_STATUSES)
+            + ")",
+            name="ck_quizzes_status_valid",
+        ),
+        Index("ix_quizzes_workspace_id", "workspace_id"),
+        Index("ix_quizzes_created_by", "created_by"),
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        primary_key=True,
+        server_default=text("gen_random_uuid()"),
+    )
+    workspace_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey(
+            "workspaces.id",
+            name="fk_quizzes_workspace_id_workspaces",
+            ondelete="NO ACTION",
+        ),
+        nullable=False,
+    )
+    created_by: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey(
+            "users.id",
+            name="fk_quizzes_created_by_users",
+            ondelete="NO ACTION",
+        ),
+        nullable=False,
+    )
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    #: One of :data:`QUIZ_STATUSES`; enforced by ``ck_quizzes_status_valid``.
+    status: Mapped[str] = mapped_column(
+        String(50),
+        nullable=False,
+        server_default=text(f"'{DEFAULT_QUIZ_STATUS}'"),
+    )
+    #: Configuration only (difficulty, counts, limits); never questions/answers.
+    settings: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=text("CURRENT_TIMESTAMP"),
+        nullable=False,
+    )
+    #: Set on insert; a state change writes a new value explicitly (no trigger).
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=text("CURRENT_TIMESTAMP"),
+        nullable=False,
+    )
+
+    workspace: Mapped[WorkspaceRecord] = relationship(
+        "WorkspaceRecord",
+        back_populates="quizzes",
+    )
+    creator: Mapped[UserRecord] = relationship(
+        "UserRecord",
+        back_populates="quizzes",
+    )
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return (
+            f"<QuizRecord {self.id!s} workspace={self.workspace_id!s} "
+            f"status={self.status!r} title={self.title!r}>"
         )
 
 
