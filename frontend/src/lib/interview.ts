@@ -1,3 +1,5 @@
+import { API_URL } from "./api";
+
 export type ItemKind = "subject" | "skill";
 
 export type ResumeItem = {
@@ -12,18 +14,15 @@ export type ResumeReading = {
   note: string;
 };
 
-export type InterviewPlan =
-  | {
-      mode: "resume";
-      source: string;
-      scope: "whole" | "selected";
-      items: ResumeItem[];
-    }
-  | {
-      mode: "role";
-      role: string;
-      subject: string;
-    };
+/**
+ * What one interview is built from. Every part is optional, but at least one
+ * of them has to be there: a résumé, a role, a subject, or any combination.
+ */
+export type InterviewFocus = {
+  resume: { source: string; items: ResumeItem[] } | null;
+  role: string | null;
+  subject: string | null;
+};
 
 export type InterviewQuestion = {
   id: string;
@@ -50,16 +49,12 @@ export const SUBJECTS = [
   "Domain depth",
 ];
 
-const DEMO_ITEMS: ResumeItem[] = [
-  { id: "item-1", label: "Distributed systems", kind: "subject" },
-  { id: "item-2", label: "Databases & indexing", kind: "skill" },
-  { id: "item-3", label: "Applied machine learning", kind: "subject" },
-  { id: "item-4", label: "Coursework: algorithms", kind: "subject" },
-  { id: "item-5", label: "Research: caching under load", kind: "subject" },
-  { id: "item-6", label: "TypeScript & Node", kind: "skill" },
-  { id: "item-7", label: "Mentoring junior engineers", kind: "skill" },
-  { id: "item-8", label: "Systems design interviews", kind: "skill" },
-];
+/** How many questions a loop holds by default, and the bounds it may take. */
+export const DEFAULT_QUESTIONS = 6;
+export const MIN_QUESTIONS = 3;
+export const MAX_QUESTIONS = 8;
+
+const REQUEST_TIMEOUT = 8000;
 
 const HEADING =
   /^(skills?|technical skills?|core skills?|technologies|subjects?|coursework|projects?|selected projects?|experience|research|education|awards?)\b/i;
@@ -114,6 +109,17 @@ function parseResumeText(text: string): ResumeItem[] {
   return items;
 }
 
+const DEMO_ITEMS: ResumeItem[] = [
+  { id: "item-1", label: "Distributed systems", kind: "subject" },
+  { id: "item-2", label: "Databases & indexing", kind: "skill" },
+  { id: "item-3", label: "Applied machine learning", kind: "subject" },
+  { id: "item-4", label: "Coursework: algorithms", kind: "subject" },
+  { id: "item-5", label: "Research: caching under load", kind: "subject" },
+  { id: "item-6", label: "TypeScript & Node", kind: "skill" },
+  { id: "item-7", label: "Mentoring junior engineers", kind: "skill" },
+  { id: "item-8", label: "Systems design interviews", kind: "skill" },
+];
+
 export async function readResume(file: File): Promise<ResumeReading> {
   if (TEXT_FILE.test(file.name) && file.size <= 1_000_000) {
     const items = parseResumeText(await file.text());
@@ -140,95 +146,280 @@ export async function readResume(file: File): Promise<ResumeReading> {
   };
 }
 
-export function planSummary(plan: InterviewPlan): string {
-  if (plan.mode === "role") {
-    return `${plan.role} · ${plan.subject}`;
+/** The one-line description of what the loop is built from. */
+export function focusSummary(focus: InterviewFocus): string {
+  const parts: string[] = [];
+
+  if (focus.resume) {
+    parts.push(`Résumé · ${focus.resume.items.length} items`);
   }
 
-  return plan.scope === "whole"
-    ? "Résumé · whole résumé"
-    : `Résumé · ${plan.items.length} selected`;
+  if (focus.role) {
+    parts.push(focus.role);
+  }
+
+  if (focus.subject) {
+    parts.push(focus.subject);
+  }
+
+  return parts.join(" · ") || "Interview";
 }
 
-export function buildQuestions(plan: InterviewPlan): InterviewQuestion[] {
-  if (plan.mode === "role") {
-    const role = plan.role;
-    const lowerRole = role.toLowerCase();
-    const lowerSubject = plan.subject.toLowerCase();
+const RESUME_MOVES = [
+  "take me into the decision behind it, not the description",
+  "what did you personally own, and what did the team own",
+  "what would you do differently with what you know now",
+  "who was the hardest person to convince, and how did you do it",
+];
 
-    return [
-      {
-        id: "q0",
-        focus: "Positioning",
-        text: `We have twenty minutes. Start with the work you have done as a ${lowerRole} — what did you actually own?`,
-      },
-      {
-        id: "q1",
-        focus: plan.subject,
-        text: `Pick one ${lowerSubject} decision you got wrong. What did it teach you?`,
-      },
-      {
-        id: "q2",
-        focus: plan.subject,
-        text: `Describe the last ${lowerSubject} problem you solved end to end — the constraint first, then the trade-off.`,
-      },
-      {
-        id: "q3",
-        focus: plan.subject,
-        text: `What is the most common mistake you see people make in ${lowerSubject}?`,
-      },
-      {
-        id: "q4",
-        focus: "Judgement",
-        text: `How do you know when an answer from a ${lowerRole} is good enough to ship?`,
-      },
-      {
-        id: "q5",
-        focus: "Close",
-        text: "Where would you go deeper if we had another hour?",
-      },
-    ];
+function resumePool(focus: InterviewFocus): InterviewQuestion[] {
+  const items = focus.resume?.items ?? [];
+  const subject = focus.subject ? focus.subject.toLowerCase() : null;
+  const pool: InterviewQuestion[] = [];
+
+  for (let index = 0; index < 4 && items.length > 0; index += 1) {
+    const item = items[index % items.length]!;
+    const move = RESUME_MOVES[Math.floor(index / items.length) % RESUME_MOVES.length]!;
+    const lead = subject ? `${item.label}, in ${subject}` : item.label;
+
+    pool.push({
+      id: `resume-${index + 1}`,
+      focus: item.label,
+      text: `${lead}: ${move}?`,
+    });
   }
 
-  const labels = plan.items.map((item) => item.label);
-  const picks = labels.slice(0, 4);
-  const prefix = plan.scope === "whole" ? "On this résumé" : "In the part you selected";
+  return pool;
+}
 
-  const questions: InterviewQuestion[] = [
-    {
-      id: "q0",
-      focus: "Overview",
-      text: `${prefix}, open with two minutes: walk me through it, and stop on the one line you would defend hardest.`,
-    },
+function subjectPool(focus: InterviewFocus): InterviewQuestion[] {
+  const subject = focus.subject;
+
+  if (!subject) {
+    return [];
+  }
+
+  const lower = subject.toLowerCase();
+  const role = focus.role ? focus.role.toLowerCase() : null;
+
+  const texts = [
+    role
+      ? `Pick one ${lower} decision you got wrong in your work as a ${role}. What did it teach you?`
+      : `Pick one ${lower} decision you got wrong. What did it teach you?`,
+    `Describe the last ${lower} problem you solved end to end — the constraint first, then the trade-off.`,
+    `What is the most common mistake you see people make in ${lower}?`,
+    `Where would you go deeper in ${lower} if we had another hour?`,
   ];
 
-  picks.forEach((label, index) => {
-    const variants = [
-      `${label}: take me into the decision behind it, not the description.`,
-      `${label}: what did you personally own, and what did the team own?`,
-      `${label}: what would you do differently with what you know now?`,
-      `${label}: who was the hardest person to convince, and how did you do it?`,
-    ];
+  return texts.map((text, index) => ({
+    id: `subject-${index + 1}`,
+    focus: subject,
+    text,
+  }));
+}
+
+function rolePool(focus: InterviewFocus): InterviewQuestion[] {
+  const role = focus.role;
+
+  if (!role) {
+    return [];
+  }
+
+  const lower = role.toLowerCase();
+
+  const texts = [
+    `How do you know when an answer from a ${lower} is good enough to ship?`,
+    `What separates a strong ${lower} from a senior one?`,
+    `Tell me about a ${lower} decision you would now reverse. Why?`,
+    `What do you think you are judged on as a ${lower}, and what are you actually judged on?`,
+  ];
+
+  return texts.map((text, index) => ({
+    id: `role-${index + 1}`,
+    focus: role,
+    text,
+  }));
+}
+
+function openingQuestion(focus: InterviewFocus): InterviewQuestion {
+  const role = focus.role?.toLowerCase() ?? null;
+  const subject = focus.subject?.toLowerCase() ?? null;
+
+  if (role) {
+    return {
+      id: "opening",
+      focus: "Positioning",
+      text: `We have twenty minutes. Start with the work you have done as a ${role} — what did you actually own?`,
+    };
+  }
+
+  if (focus.resume) {
+    return {
+      id: "opening",
+      focus: "Overview",
+      text: "Walk me through this résumé in two minutes, and stop on the one line you would defend hardest.",
+    };
+  }
+
+  return {
+    id: "opening",
+    focus: focus.subject ?? "Open",
+    text: `We have twenty minutes. Start with the last ${subject} problem you actually shipped — the constraint first, then what you owned.`,
+  };
+}
+
+function closingQuestion(focus: InterviewFocus): InterviewQuestion {
+  return focus.resume
+    ? {
+        id: "closing",
+        focus: "Gaps",
+        text: "Name a gap in this résumé. Why is it there, and what closes it?",
+      }
+    : {
+        id: "closing",
+        focus: "Feedback",
+        text: "If I asked your last team for your weakest habit, what would they say?",
+      };
+}
+
+/**
+ * The template loop, used when the API is unavailable. Rounds take one question
+ * from each part that is in scope, so a résumé-and-subject loop alternates the
+ * two instead of asking about one of them twice in a row.
+ */
+export function buildQuestions(
+  focus: InterviewFocus,
+  count: number = DEFAULT_QUESTIONS,
+): InterviewQuestion[] {
+  const total = Math.max(
+    MIN_QUESTIONS,
+    Math.min(MAX_QUESTIONS, Math.round(count)),
+  );
+  const first = openingQuestion(focus);
+  const pools = [resumePool(focus), subjectPool(focus), rolePool(focus)].filter(
+    (pool) => pool.length > 0,
+  );
+  const room = total - 2;
+  const body: InterviewQuestion[] = [];
+  const seen = new Set([first.text.toLowerCase()]);
+
+  for (let round = 0; body.length < room; round += 1) {
+    let added = false;
+
+    for (const pool of pools) {
+      const candidate = pool[round];
+
+      if (!candidate || body.length >= room) {
+        continue;
+      }
+
+      const key = candidate.text.toLowerCase();
+
+      if (seen.has(key)) {
+        continue;
+      }
+
+      seen.add(key);
+      body.push(candidate);
+      added = true;
+    }
+
+    if (!added) {
+      break;
+    }
+  }
+
+  return [first, ...body, closingQuestion(focus)]
+    .slice(0, total)
+    .map((question, index) => ({
+      id: `q${index + 1}`,
+      focus: question.focus,
+      text: question.text,
+    }));
+}
+
+function parseQuestions(value: unknown): InterviewQuestion[] | null {
+  if (!value || typeof value !== "object") {
+    return null;
+  }
+
+  const rows = (value as { questions?: unknown }).questions;
+
+  if (!Array.isArray(rows)) {
+    return null;
+  }
+
+  const questions: InterviewQuestion[] = [];
+
+  rows.forEach((row) => {
+    if (!row || typeof row !== "object") {
+      return;
+    }
+
+    const { id, text, focus } = row as {
+      id?: unknown;
+      text?: unknown;
+      focus?: unknown;
+    };
+
+    if (typeof text !== "string" || text.trim().length < 12) {
+      return;
+    }
 
     questions.push({
-      id: `q${index + 1}`,
-      focus: label,
-      text: variants[index] ?? variants[0]!,
+      id: typeof id === "string" && id.trim() ? id.trim() : `q${questions.length + 1}`,
+      text: text.trim(),
+      focus: typeof focus === "string" && focus.trim() ? focus.trim() : "Interview",
     });
   });
 
-  questions.push(
-    {
-      id: "q-gap",
-      focus: "Gaps",
-      text: "Name a gap in this résumé. Why is it there, and what closes it?",
-    },
-    {
-      id: "q-habit",
-      focus: "Feedback",
-      text: "If I asked your last team for your weakest habit, what would they say?",
-    },
-  );
+  return questions.length > 0 ? questions.slice(0, MAX_QUESTIONS) : null;
+}
 
-  return questions.slice(0, 7);
+/**
+ * The questions the API plans for this focus, or `null` when the API is not
+ * running, refuses the request or returns something unusable. The caller falls
+ * back to `buildQuestions`, so an interview always starts.
+ */
+export async function requestQuestions(
+  focus: InterviewFocus,
+  count: number = DEFAULT_QUESTIONS,
+): Promise<InterviewQuestion[] | null> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT);
+
+  try {
+    const response = await fetch(`${API_URL}/interview/questions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        resume: focus.resume
+          ? {
+              source: focus.resume.source,
+              items: focus.resume.items.map((item) => ({
+                label: item.label,
+                kind: item.kind,
+              })),
+            }
+          : null,
+        role: focus.role,
+        subject: focus.subject,
+        questions: Math.max(
+          MIN_QUESTIONS,
+          Math.min(MAX_QUESTIONS, Math.round(count)),
+        ),
+      }),
+      signal: controller.signal,
+    });
+
+    if (!response.ok) {
+      return null;
+    }
+
+    return parseQuestions(await response.json());
+  } catch {
+    return null;
+  } finally {
+    window.clearTimeout(timer);
+  }
 }

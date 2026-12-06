@@ -23,6 +23,7 @@ Metacog/
 │   ├── alembic.ini
 │   ├── requirements.txt
 │   └── README.md      the RAG module documentation
+├── app/               application API: interview question planning (step 1)
 ├── .env.example       documented configuration template (shared)
 ├── .env               your local secrets, never committed (ignored)
 └── .venv/             Python 3.11 environment (ignored)
@@ -37,6 +38,7 @@ root so the modules use one setup.
 | Module | What it does | Docs |
 | --- | --- | --- |
 | `rag/` | Document extraction, chunking, embeddings, pgvector storage, semantic + hybrid retrieval, reranking, grounded answers, end-to-end evaluation (stage 9) and retrieval tuning (stage 10) | [rag/README.md](rag/README.md) |
+| `app/` | The application API. Step 1: the questions of one interview, planned from a résumé, a role, a subject, or any combination of them | — |
 
 ## Setup
 
@@ -88,6 +90,55 @@ cd rag
 
 `rag/README.md` documents each stage, its parameters, its measured results and
 its limitations, and the run instructions for every script and mode.
+
+## Interview API
+
+`app/` is the application backend next to the RAG module and reuses the same
+`LLMService` (`rag/src/llm_service.py`), so the provider, the key and the wire
+format stay in one place. Run it from the repository root:
+
+```bash
+.venv/Scripts/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
+```
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /health` | `{"status":"ok","llm_configured":bool}` |
+| `POST /interview/questions` | `{resume, role, subject, minutes}` → the interview's questions |
+| `POST /interview/evaluate` | `{question, focus, answer, stats}` → the reading of one answer |
+| `POST /interview/report` | `{answers[], role, subject}` → the whole interview, read at the end |
+| `POST /interview/transcribe` | the recording itself → `{text, pauses, longest_pause, duration}` |
+
+Every rubric quote the evaluation returns is checked against the transcript
+first: one that does not occur in the answer is removed and listed in
+`unverified_evidence`, so a reading can only quote what was actually said. The
+verdict (`strong` / `solid` / `developing`) is derived from the score in
+`rag`-independent code, never generated.
+
+An answer is recorded in the browser (`MediaRecorder`) and transcribed by the
+API, not by the browser's own `SpeechRecognition`: that service ended the
+session the moment it started on some machines, which looked like the
+microphone switching off at start. `POST /interview/transcribe` takes the
+recording as its raw body (`audio/webm;codecs=opus`, no multipart upload) and
+forwards it to Whisper on the same OpenAI-compatible endpoint
+(`TRANSCRIBE_MODEL`, `whisper-large-v3-turbo` by default). Word timestamps
+become the pauses, so words per minute and pauses are measured; silence comes
+back as empty text rather than an error, and a recording that cannot be
+transcribed leaves the typed answer available.
+
+The report judges every answer in **one** call (six answers cost one request,
+and the scores are comparable), requires all of them to be scored, and computes
+the overall score as their mean with the band derived from it. The interview
+length is chosen in the studio (3, 4, 6 or 8 questions) and passed as
+`questions` to `/interview/questions`.
+
+At least one of `resume`, `role` and `subject` is required (422 otherwise).
+The frontend (`frontend/src/lib/interview.ts`) falls back to its own template
+when the API is not running or returns nothing usable, so an interview always
+starts and every answer is kept in the tab; `VITE_API_URL` points it at the
+API, defaulting to `http://127.0.0.1:8000`. The recording is sent when the
+candidate presses stop, and that answer is sent for a reading only when they
+ask for feedback on it.
 
 ## Git and local data
 

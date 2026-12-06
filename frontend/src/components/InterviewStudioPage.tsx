@@ -1,41 +1,71 @@
 import { motion, useReducedMotion } from "framer-motion";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { ChangeEvent, DragEvent } from "react";
+import { requestEvaluation, type Evaluation } from "../lib/evaluation";
 import {
   buildQuestions,
-  planSummary,
+  DEFAULT_QUESTIONS,
+  focusSummary,
   readResume,
+  requestQuestions,
   ROLES,
   SUBJECTS,
-  type InterviewPlan,
+  type InterviewFocus,
+  type InterviewQuestion,
   type ResumeReading,
 } from "../lib/interview";
+import {
+  measureAnswer,
+  type AnswerStats,
+  type ListenerStatus,
+  type MicProblem,
+} from "../lib/listening";
+import { AnswerRecorder, recordingSupported } from "../lib/recorder";
+import { requestTranscription } from "../lib/transcribe";
+import { requestReport, type InterviewReport } from "../lib/report";
+import {
+  readVoiceName,
+  readVoicePreference,
+  speech,
+  writeVoiceName,
+  writeVoicePreference,
+  type VoiceChoice,
+} from "../lib/speech";
 import { Nav } from "./Nav";
 import { FIELD_CLASS, Reveal, SectionLabel, Shell } from "./primitives";
 
-type Mode = "resume" | "role";
 type Scope = "whole" | "selected";
 
-const TABS: { id: Mode; index: string; label: string }[] = [
-  { id: "resume", index: "01", label: "Upload résumé" },
-  { id: "role", index: "02", label: "Role & subject" },
-];
+type AnswerEntry = {
+  text: string;
+  stats: AnswerStats;
+};
+
+const COUNTS = [3, 4, 6, 8];
+
+const MIC_MESSAGES: Record<MicProblem, string> = {
+  unsupported: "This browser cannot record audio. Type your answer instead.",
+  denied:
+    "The microphone is blocked for this site. Allow it in the address bar, then start again.",
+  unavailable: "No microphone was available. Type your answer instead.",
+  network: "Speech recognition could not reach its service. Type your answer instead.",
+};
 
 const LOOP = [
   {
     index: "01",
     title: "Set the scope",
-    body: "The whole résumé, a few of its subjects and skills, or a role and a subject with no résumé at all.",
+    body: "A résumé, a role, a subject — one of them is enough, and any combination is allowed. Nothing outside it is asked.",
   },
   {
     index: "02",
-    title: "Six questions",
-    body: "Each question is built from that scope only, and each follows the last one level deeper.",
+    title: "The questions",
+    body: "As many as you have time for, each built from that scope only, each one level deeper than the last.",
   },
   {
     index: "03",
-    title: "Camera on",
-    body: "You see yourself in the corner the way a real loop feels, while Metacog asks the question.",
+    title: "The result",
+    body: "Every answer is read together at the end: one score, the themes that repeat, and what to practise next.",
   },
 ];
 
@@ -50,7 +80,6 @@ function clock(total: number) {
 
 export function InterviewStudioPage() {
   const fileId = useId();
-  const [mode, setMode] = useState<Mode>("resume");
   const [reading, setReading] = useState<ResumeReading | null>(null);
   const [readingFile, setReadingFile] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -58,8 +87,16 @@ export function InterviewStudioPage() {
   const [scope, setScope] = useState<Scope>("whole");
   const [chosen, setChosen] = useState<string[]>([]);
   const [role, setRole] = useState("");
-  const [subject, setSubject] = useState(SUBJECTS[0]);
-  const [plan, setPlan] = useState<InterviewPlan | null>(null);
+  const [subject, setSubject] = useState("");
+  const [count, setCount] = useState(DEFAULT_QUESTIONS);
+  const [building, setBuilding] = useState(false);
+  const [focus, setFocus] = useState<InterviewFocus | null>(null);
+  const [questions, setQuestions] = useState<InterviewQuestion[]>([]);
+  const [answers, setAnswers] = useState<Record<string, AnswerEntry>>({});
+  const [feedback, setFeedback] = useState<Record<string, Evaluation>>({});
+  const [report, setReport] = useState<InterviewReport | null>(null);
+  const [reporting, setReporting] = useState(false);
+  const [reportFailed, setReportFailed] = useState(false);
 
   const load = useCallback(async (file: File) => {
     if (file.size > 10 * 1024 * 1024) {
@@ -102,47 +139,120 @@ export function InterviewStudioPage() {
     }
   };
 
+  const clearResume = () => {
+    setReading(null);
+    setChosen([]);
+    setError(null);
+    setScope("whole");
+  };
+
   const picked = reading
     ? reading.items.filter((item) => chosen.includes(item.id))
     : [];
 
-  const ready =
-    mode === "resume"
-      ? reading !== null && (scope === "whole" || picked.length > 0)
-      : role.trim().length > 1;
+  const kept = scope === "whole" ? (reading?.items ?? []) : picked;
+  const hasResume = reading !== null && kept.length > 0;
+  const ready = hasResume || role.trim().length > 1 || subject !== "";
 
-  const hint =
-    mode === "resume"
-      ? !reading
-        ? "Upload a résumé first."
-        : scope === "whole"
-          ? `${reading.items.length} items in scope, from the whole résumé.`
-          : `${picked.length} of ${reading.items.length} selected.`
-      : ready
-        ? `${subject} loop for ${role.trim()}.`
-        : "Name the role to begin.";
+  const parts: string[] = [];
 
-  const start = () => {
-    if (!ready) {
+  if (hasResume) {
+    parts.push(scope === "whole" ? "whole résumé" : `${kept.length} selected`);
+  }
+
+  if (role.trim()) {
+    parts.push(role.trim());
+  }
+
+  if (subject) {
+    parts.push(subject.toLowerCase());
+  }
+
+  const hint = ready
+    ? `${parts.join(" · ")} — ${count} questions built from that, and nothing else.`
+    : "Give a résumé, a role or a subject. One of the three is enough.";
+
+  const start = async () => {
+    if (!ready || building) {
       return;
     }
 
-    if (mode === "resume" && reading) {
-      setPlan({
-        mode: "resume",
-        source: reading.source,
-        scope,
-        items: scope === "whole" ? reading.items : picked,
-      });
-    } else if (mode === "role") {
-      setPlan({ mode: "role", role: role.trim(), subject });
-    }
+    const next: InterviewFocus = {
+      resume: hasResume && reading ? { source: reading.source, items: kept } : null,
+      role: role.trim() || null,
+      subject: subject || null,
+    };
 
+    setBuilding(true);
+
+    const remote = await requestQuestions(next, count);
+
+    setQuestions(remote ?? buildQuestions(next, count));
+    setFocus(next);
+    setAnswers({});
+    setFeedback({});
+    setReport(null);
+    setReportFailed(false);
+    setBuilding(false);
     window.scrollTo(0, 0);
   };
 
-  const end = () => {
-    setPlan(null);
+  const finish = async () => {
+    const answered = questions.filter((question) => answers[question.id]);
+
+    if (answered.length === 0) {
+      setFocus(null);
+      setQuestions([]);
+      window.scrollTo(0, 0);
+      return;
+    }
+
+    setReporting(true);
+    setReportFailed(false);
+
+    const result = await requestReport({
+      role: focus?.role ?? null,
+      subject: focus?.subject ?? null,
+      minutes: 20,
+      answers: answered.map((question) => {
+        const entry = answers[question.id]!;
+
+        return {
+          question: question.text,
+          focus: question.focus,
+          answer: entry.text,
+          stats: entry.stats,
+        };
+      }),
+    });
+
+    setReporting(false);
+
+    if (!result) {
+      setReportFailed(true);
+      window.scrollTo(0, 0);
+      return;
+    }
+
+    setReport(result);
+    window.scrollTo(0, 0);
+  };
+
+  const again = () => {
+    setAnswers({});
+    setFeedback({});
+    setReport(null);
+    setReportFailed(false);
+    window.scrollTo(0, 0);
+  };
+
+  const changeScope = () => {
+    setFocus(null);
+    setQuestions([]);
+    setAnswers({});
+    setFeedback({});
+    setReport(null);
+    setReportFailed(false);
     window.scrollTo(0, 0);
   };
 
@@ -151,9 +261,36 @@ export function InterviewStudioPage() {
       <Nav />
 
       <main id="main" className="pt-[74px]">
-        {plan ? (
+        {reporting || report || reportFailed ? (
           <Shell className="py-8 lg:py-10">
-            <LiveInterview plan={plan} onEnd={end} />
+            <InterviewResult
+              focus={focus}
+              questions={questions}
+              answers={answers}
+              feedback={feedback}
+              report={report}
+              failed={reportFailed}
+              loading={reporting}
+              onRetry={() => void finish()}
+              onAgain={again}
+              onChangeScope={changeScope}
+            />
+          </Shell>
+        ) : focus && questions.length > 0 ? (
+          <Shell className="py-8 lg:py-10">
+            <LiveInterview
+              focus={focus}
+              questions={questions}
+              answers={answers}
+              feedback={feedback}
+              onAnswer={(id, entry) =>
+                setAnswers((current) => ({ ...current, [id]: entry }))
+              }
+              onFeedback={(id, evaluation) =>
+                setFeedback((current) => ({ ...current, [id]: evaluation }))
+              }
+              onEnd={() => void finish()}
+            />
           </Shell>
         ) : (
           <>
@@ -175,9 +312,10 @@ export function InterviewStudioPage() {
 
                     <Reveal delay={0.12}>
                       <p className="mt-6 max-w-[64ch] text-[15px] leading-[1.75] text-taupe">
-                        Upload the résumé you actually send, or name the role and subject you are
-                        being interviewed for. Metacog builds one loop around that and nothing
-                        else, then sits across from you and asks it.
+                        Upload the résumé you actually send, name the role you are being
+                        interviewed for, name the subject, or give all three. Metacog builds one
+                        loop around whatever you give, asks it, then reads the whole interview
+                        back to you.
                       </p>
                     </Reveal>
                   </div>
@@ -185,8 +323,8 @@ export function InterviewStudioPage() {
                   <div className="lg:col-span-4 lg:justify-self-end">
                     <Reveal delay={0.18}>
                       <div className="flex flex-wrap items-center gap-x-8 gap-y-3 font-mono text-[10px] uppercase tracking-[0.24em] text-cream">
-                        <span>6 questions</span>
-                        <span>~20 min</span>
+                        <span>{count} questions</span>
+                        <span>~{Math.max(5, Math.round(count * 3.5))} min</span>
                         <span>camera on</span>
                       </div>
                     </Reveal>
@@ -197,63 +335,44 @@ export function InterviewStudioPage() {
 
             <Shell className="grid gap-10 py-12 lg:grid-cols-12 lg:gap-12 lg:py-14">
               <div className="lg:col-span-7">
-                <div
-                  role="tablist"
-                  aria-label="How to set up the loop"
-                  className="flex flex-wrap gap-2"
-                >
-                  {TABS.map((tab) => (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={mode === tab.id}
-                      onClick={() => setMode(tab.id)}
-                      className={`flex items-center gap-3 border px-4 py-3 font-mono text-[10px] uppercase tracking-[0.24em] transition-colors duration-300 ${
-                        mode === tab.id
-                          ? "border-cream bg-cream text-ink"
-                          : "border-sand/35 text-taupe hover:border-cream/60 hover:text-cream"
-                      }`}
-                    >
-                      <span aria-hidden="true" className="text-[9px]">
-                        {tab.index}
-                      </span>
-                      {tab.label}
-                    </button>
-                  ))}
-                </div>
+                <p className="font-mono text-[10px] uppercase tracking-[0.28em] text-sand">
+                  Build the loop from
+                </p>
+                <p className="mt-2 max-w-[52ch] text-[12.5px] leading-relaxed text-taupe">
+                  Any one of the three, or any combination of them. Only what you give is used,
+                  and nothing is assumed for you.
+                </p>
 
-                {mode === "resume" ? (
-                  <div className="mt-7">
+                <div className="mt-7 space-y-4">
+                  <section className="border border-sand/30 bg-espresso/50 p-5 sm:p-6">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <p className="font-mono text-[9px] uppercase tracking-[0.28em] text-sand">
+                        01 · Résumé{" "}
+                        <span className="normal-case tracking-normal text-taupe">optional</span>
+                      </p>
+
+                      {reading ? (
+                        <button
+                          type="button"
+                          onClick={clearResume}
+                          className="font-mono text-[9px] uppercase tracking-[0.24em] text-taupe transition-colors duration-300 hover:text-bone"
+                        >
+                          Remove
+                        </button>
+                      ) : null}
+                    </div>
+
                     {reading ? (
-                      <div className="border border-sand/30 bg-espresso/50 p-5 sm:p-6">
-                        <div className="flex flex-wrap items-start justify-between gap-4">
-                          <div className="min-w-0">
-                            <p className="font-mono text-[9px] uppercase tracking-[0.28em] text-sand">
-                              Your résumé
-                            </p>
-                            <p className="mt-2 truncate font-display text-2xl leading-tight text-bone">
-                              {reading.source}
-                            </p>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setReading(null);
-                              setChosen([]);
-                              setError(null);
-                            }}
-                            className="font-mono text-[9px] uppercase tracking-[0.24em] text-taupe transition-colors duration-300 hover:text-bone"
-                          >
-                            Replace
-                          </button>
-                        </div>
+                      <div className="mt-5">
+                        <p className="truncate font-display text-2xl leading-tight text-bone">
+                          {reading.source}
+                        </p>
 
-                        <p className="mt-4 text-[12.5px] leading-relaxed text-taupe">
+                        <p className="mt-3 text-[12.5px] leading-relaxed text-taupe">
                           {reading.note}
                         </p>
 
-                        <div className="mt-6">
+                        <div className="mt-5">
                           <p className="font-mono text-[9px] uppercase tracking-[0.28em] text-sand">
                             Scope
                           </p>
@@ -285,7 +404,7 @@ export function InterviewStudioPage() {
                           </div>
                         </div>
 
-                        <div className="mt-6">
+                        <div className="mt-5">
                           <p className="flex flex-wrap items-baseline gap-3 font-mono text-[9px] uppercase tracking-[0.28em] text-sand">
                             Subjects &amp; skills
                             <span className="normal-case tracking-normal text-taupe">
@@ -346,7 +465,7 @@ export function InterviewStudioPage() {
                         }}
                         onDragLeave={() => setDragging(false)}
                         onDrop={onDrop}
-                        className={`flex cursor-pointer flex-col items-center justify-center gap-4 border border-dashed px-6 py-14 text-center transition-colors duration-300 ${
+                        className={`mt-4 flex cursor-pointer flex-col items-center justify-center gap-3 border border-dashed px-6 py-10 text-center transition-colors duration-300 ${
                           dragging
                             ? "border-cream/70 bg-cream/[0.06]"
                             : "border-sand/35 bg-cream/[0.02] hover:border-sand/60"
@@ -359,10 +478,10 @@ export function InterviewStudioPage() {
                           onChange={onFile}
                           className="sr-only"
                         />
-                        <span aria-hidden="true" className="font-display text-3xl text-cream">
+                        <span aria-hidden="true" className="font-display text-2xl text-cream">
                           ↑
                         </span>
-                        <span className="font-display text-2xl leading-tight text-bone">
+                        <span className="font-display text-xl leading-tight text-bone">
                           {readingFile ? "Reading your résumé…" : "Drop your résumé here"}
                         </span>
                         <span className="max-w-[46ch] text-[12.5px] leading-relaxed text-taupe">
@@ -383,61 +502,106 @@ export function InterviewStudioPage() {
                         {error}
                       </p>
                     ) : null}
-                  </div>
-                ) : (
-                  <div className="mt-7 border border-sand/30 bg-espresso/50 p-5 sm:p-6">
-                    <div className="grid gap-4 sm:grid-cols-2">
-                      <label className="flex flex-col gap-2">
-                        <span className="font-mono text-[9px] uppercase tracking-[0.24em] text-taupe">
-                          Role
-                        </span>
-                        <input
-                          type="text"
-                          list="interview-roles"
-                          value={role}
-                          onChange={(event) => setRole(event.target.value)}
-                          placeholder="Backend engineer"
-                          className={FIELD_CLASS}
-                        />
-                        <datalist id="interview-roles">
-                          {ROLES.map((option) => (
-                            <option key={option} value={option} />
-                          ))}
-                        </datalist>
-                      </label>
+                  </section>
 
-                      <label className="flex flex-col gap-2">
-                        <span className="font-mono text-[9px] uppercase tracking-[0.24em] text-taupe">
-                          Subject
-                        </span>
-                        <select
-                          value={subject}
-                          onChange={(event) => setSubject(event.target.value)}
-                          className={FIELD_CLASS}
-                        >
-                          {SUBJECTS.map((option) => (
-                            <option key={option} value={option} className="bg-ink text-bone">
-                              {option}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                    </div>
-
-                    <p className="mt-4 text-[12.5px] leading-relaxed text-taupe">
-                      The loop is built from that role and that subject only. No résumé is read.
+                  <section className="border border-sand/30 bg-espresso/50 p-5 sm:p-6">
+                    <p className="font-mono text-[9px] uppercase tracking-[0.28em] text-sand">
+                      02 · Role{" "}
+                      <span className="normal-case tracking-normal text-taupe">optional</span>
                     </p>
+
+                    <label className="mt-4 flex flex-col gap-2">
+                      <span className="sr-only">Role</span>
+                      <input
+                        type="text"
+                        list="interview-roles"
+                        value={role}
+                        onChange={(event) => setRole(event.target.value)}
+                        placeholder="Backend engineer"
+                        className={FIELD_CLASS}
+                      />
+                    </label>
+
+                    <datalist id="interview-roles">
+                      {ROLES.map((option) => (
+                        <option key={option} value={option} />
+                      ))}
+                    </datalist>
+
+                    <p className="mt-3 text-[12px] leading-relaxed text-taupe">
+                      The role the loop is being run for. Leave it empty to be asked about the
+                      rest only.
+                    </p>
+                  </section>
+
+                  <section className="border border-sand/30 bg-espresso/50 p-5 sm:p-6">
+                    <p className="font-mono text-[9px] uppercase tracking-[0.28em] text-sand">
+                      03 · Subject{" "}
+                      <span className="normal-case tracking-normal text-taupe">optional</span>
+                    </p>
+
+                    <label className="mt-4 flex flex-col gap-2">
+                      <span className="sr-only">Subject</span>
+                      <select
+                        value={subject}
+                        onChange={(event) => setSubject(event.target.value)}
+                        className={FIELD_CLASS}
+                      >
+                        <option value="" className="bg-ink text-bone">
+                          No particular subject
+                        </option>
+                        {SUBJECTS.map((option) => (
+                          <option key={option} value={option} className="bg-ink text-bone">
+                            {option}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    <p className="mt-3 text-[12px] leading-relaxed text-taupe">
+                      The subject the questions should land in. With a résumé, the two are
+                      connected rather than asked about separately.
+                    </p>
+                  </section>
+                </div>
+
+                <div className="mt-7 border-t border-sand/25 pt-7">
+                  <p className="font-mono text-[9px] uppercase tracking-[0.28em] text-sand">
+                    How many questions
+                  </p>
+
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    {COUNTS.map((value) => (
+                      <button
+                        key={value}
+                        type="button"
+                        aria-pressed={count === value}
+                        onClick={() => setCount(value)}
+                        className={`border px-4 py-2.5 font-mono text-[9px] uppercase tracking-[0.22em] transition-colors duration-300 ${
+                          count === value
+                            ? "border-cream bg-cream text-ink"
+                            : "border-sand/35 text-taupe hover:border-cream/60 hover:text-cream"
+                        }`}
+                      >
+                        {value}
+                      </button>
+                    ))}
                   </div>
-                )}
+
+                  <p className="mt-3 text-[12px] leading-relaxed text-taupe">
+                    Pick what fits your time. About three and a half minutes an answer, and the
+                    whole interview is read once at the end.
+                  </p>
+                </div>
 
                 <div className="mt-7 flex flex-wrap items-center gap-5 border-t border-sand/25 pt-7">
                   <button
                     type="button"
-                    onClick={start}
-                    disabled={!ready}
+                    onClick={() => void start()}
+                    disabled={!ready || building}
                     className="group inline-flex items-center gap-3 bg-cream px-6 py-4 font-mono text-[10px] uppercase tracking-[0.26em] text-ink transition-colors duration-300 hover:bg-linen disabled:cursor-not-allowed disabled:bg-cream/35"
                   >
-                    Start interview
+                    {building ? "Building the loop…" : "Start interview"}
                     <span
                       aria-hidden="true"
                       className="transition-transform duration-500 group-hover:translate-x-1"
@@ -475,8 +639,8 @@ export function InterviewStudioPage() {
                   </ul>
 
                   <p className="mt-6 border-t border-sand/20 pt-5 text-[12.5px] leading-relaxed text-taupe">
-                    This is rehearsal, not scoring. Nothing you say is recorded, and the loop stays
-                    on this device.
+                    Your answers stay in this tab. One is only sent when you ask for feedback on
+                    it, and the whole interview when you end it.
                   </p>
                 </div>
               </Reveal>
@@ -489,19 +653,54 @@ export function InterviewStudioPage() {
 }
 
 type LiveInterviewProps = {
-  plan: InterviewPlan;
+  focus: InterviewFocus;
+  questions: InterviewQuestion[];
+  answers: Record<string, AnswerEntry>;
+  feedback: Record<string, Evaluation>;
+  onAnswer: (id: string, entry: AnswerEntry) => void;
+  onFeedback: (id: string, evaluation: Evaluation) => void;
   onEnd: () => void;
 };
 
-function LiveInterview({ plan, onEnd }: LiveInterviewProps) {
+function LiveInterview({
+  focus,
+  questions,
+  answers,
+  feedback,
+  onAnswer,
+  onFeedback,
+  onEnd,
+}: LiveInterviewProps) {
   const reduce = useReducedMotion();
-  const [questions] = useState(() => buildQuestions(plan));
   const [index, setIndex] = useState(0);
   const [elapsed, setElapsed] = useState(0);
-  const question = questions[index]!;
-  const last = index === questions.length - 1;
-
   const [typed, setTyped] = useState("");
+  const [voiceOn, setVoiceOn] = useState(() => readVoicePreference());
+  const [narrating, setNarrating] = useState(false);
+  const listeningRef = useRef(false);
+  const question = questions[index] ?? questions[0]!;
+  const last = index >= questions.length - 1;
+  const voiceReady = speech.supported;
+  const spoken = voiceOn && voiceReady;
+  const [status, setStatus] = useState<ListenerStatus>("idle");
+  const [captureSeconds, setCaptureSeconds] = useState(0);
+  const [level, setLevel] = useState(0);
+  const [micProblem, setMicProblem] = useState<MicProblem | "">("");
+  const [notice, setNotice] = useState("");
+  const [typing, setTyping] = useState(false);
+  const [grading, setGrading] = useState(false);
+  const [gradingFailed, setGradingFailed] = useState(false);
+  const [voiceName, setVoiceName] = useState(() => readVoiceName() ?? "");
+  const [voiceList, setVoiceList] = useState<VoiceChoice[]>([]);
+  const recorder = useRef<AnswerRecorder | null>(null);
+  const micReady = recordingSupported();
+  const composing = typing || !micReady;
+  const capturing = status === "starting" || status === "listening";
+  const listening = capturing || status === "transcribing";
+  const entry = answers[question.id] ?? null;
+  const verdict = feedback[question.id] ?? null;
+  const answered = Object.keys(answers).length;
+  const speaking = spoken ? narrating : typed.length < question.text.length;
 
   useEffect(() => {
     const id = window.setInterval(() => setElapsed((value) => value + 1), 1000);
@@ -509,7 +708,13 @@ function LiveInterview({ plan, onEnd }: LiveInterviewProps) {
     return () => window.clearInterval(id);
   }, []);
 
+  // Muted: the question is revealed as a caption, at reading pace.
   useEffect(() => {
+    if (spoken) {
+      setTyped(question.text);
+      return;
+    }
+
     const full = question.text;
     setTyped("");
 
@@ -525,23 +730,302 @@ function LiveInterview({ plan, onEnd }: LiveInterviewProps) {
     }, 26);
 
     return () => window.clearInterval(id);
+  }, [question, spoken]);
+
+  // The browser's voice list fills in asynchronously, so follow it.
+  useEffect(() => {
+    if (!speech.supported) {
+      return;
+    }
+
+    return speech.watch(() => {
+      setVoiceList(speech.voices());
+      setVoiceName((current) => current || speech.currentVoice());
+    });
+  }, []);
+
+  // Spoken: the audio paces the loop, and the caption is the whole question.
+  const narrate = useCallback(() => {
+    // Never talk over a live microphone.
+    if (listeningRef.current) {
+      return;
+    }
+
+    speech.prepare();
+    speech.speak(question.text, {
+      onStart: () => setNarrating(true),
+      onEnd: () => setNarrating(false),
+      onError: () => setNarrating(false),
+    });
   }, [question]);
 
-  const speaking = typed.length < question.text.length;
+  useEffect(() => {
+    if (!spoken) {
+      speech.cancel();
+      setNarrating(false);
+      return;
+    }
+
+    narrate();
+
+    return () => {
+      speech.cancel();
+      setNarrating(false);
+    };
+  }, [spoken, narrate]);
+
+  // A hidden tab should not keep talking.
+  useEffect(() => {
+    if (!spoken) {
+      return;
+    }
+
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        speech.cancel();
+        setNarrating(false);
+      }
+    };
+
+    document.addEventListener("visibilitychange", onVisibilityChange);
+
+    return () =>
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+  }, [spoken]);
+
+  // The capture clock: proof the microphone is still open.
+  useEffect(() => {
+    if (status !== "listening") {
+      setCaptureSeconds(0);
+      return;
+    }
+
+    const id = window.setInterval(
+      () => setCaptureSeconds((value) => value + 1),
+      1000,
+    );
+
+    return () => window.clearInterval(id);
+  }, [status]);
+
+  const toggleVoice = () => {
+    const next = !voiceOn;
+    setVoiceOn(next);
+    writeVoicePreference(next);
+
+    if (!next) {
+      speech.cancel();
+      setNarrating(false);
+    }
+  };
+
+  const chooseVoice = (name: string) => {
+    setVoiceName(name);
+    writeVoiceName(name || null);
+    speech.setVoice(name || null);
+
+    if (spoken) {
+      narrate();
+    }
+  };
+
+  // An answer belongs to its question: moving on keeps it.
+  useEffect(() => {
+    listeningRef.current = false;
+    setStatus("idle");
+    setLevel(0);
+    setMicProblem("");
+    setNotice("");
+    setTyping(false);
+    setGrading(false);
+    setGradingFailed(false);
+
+    return () => {
+      recorder.current?.dispose();
+      recorder.current = null;
+    };
+  }, [question]);
+
+  const startAnswer = async () => {
+    if (status !== "idle") {
+      return;
+    }
+
+    // The interviewer stops talking the moment the answer starts.
+    speech.cancel();
+    setNarrating(false);
+
+    setTyping(false);
+    setMicProblem("");
+    setNotice("");
+    setStatus("starting");
+
+    const next = new AnswerRecorder({
+      onStatus: (value) => setStatus(value),
+      onLevel: (value) => setLevel(value),
+      onError: (problem) => setMicProblem(problem),
+    });
+
+    recorder.current = next;
+    listeningRef.current = true;
+
+    const started = await next.start();
+
+    if (!started) {
+      recorder.current = null;
+      listeningRef.current = false;
+      setLevel(0);
+      setStatus("idle");
+    }
+  };
+
+  /**
+   * Close the microphone, transcribe what it recorded, and keep the answer.
+   *
+   * The recording is sent to the API, which transcribes it with Whisper. The
+   * browser's own speech service is not used: on some machines it ended the
+   * session the moment it started, while a recording only needs the
+   * microphone.
+   */
+  const stopAnswer = async () => {
+    const active = recorder.current;
+    const questionId = question.id;
+
+    listeningRef.current = false;
+    setLevel(0);
+
+    if (!active) {
+      setStatus("idle");
+      return;
+    }
+
+    recorder.current = null;
+    setStatus("transcribing");
+
+    const recording = await active.stop();
+
+    if (!recording) {
+      setStatus("idle");
+      setNotice("The microphone recorded nothing. Check it, then start again.");
+      return;
+    }
+
+    const heard = await requestTranscription(recording.blob, recording.seconds);
+
+    setStatus("idle");
+
+    if (!heard) {
+      setNotice(
+        "The recording could not be transcribed. Type the answer instead.",
+      );
+      return;
+    }
+
+    const stats = measureAnswer(heard.text, heard.timing);
+
+    if (stats.empty) {
+      setNotice("Nothing was heard. Check the microphone, then start again.");
+      return;
+    }
+
+    onAnswer(questionId, { text: heard.text, stats });
+  };
+
+  const typeAnswer = (text: string) => {
+    setGradingFailed(false);
+    onAnswer(question.id, {
+      text,
+      stats: measureAnswer(text, { seconds: 0, pauses: 0, longestPause: 0 }),
+    });
+  };
+
+  const requestFeedback = async () => {
+    if (!entry || grading || entry.stats.empty) {
+      return;
+    }
+
+    const questionId = question.id;
+    const given = entry;
+
+    setGrading(true);
+    setGradingFailed(false);
+
+    const result = await requestEvaluation({
+      question: question.text,
+      focus: question.focus,
+      answer: given.text,
+      stats: given.stats,
+    });
+
+    setGrading(false);
+
+    if (!result) {
+      setGradingFailed(true);
+      return;
+    }
+
+    onFeedback(questionId, result);
+  };
+
+  const captureLabel =
+    status === "starting"
+      ? "Asking for the microphone…"
+      : status === "listening"
+        ? `Recording · ${clock(captureSeconds)}`
+        : status === "transcribing"
+          ? "Transcribing your answer…"
+          : entry
+            ? "Answer captured"
+            : "Your answer";
 
   return (
     <div className="relative overflow-hidden border border-sand/30 bg-espresso/70">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-sand/20 px-5 py-3">
-        <span className="flex items-center gap-2 font-mono text-[9px] uppercase tracking-[0.3em] text-cream">
-          <span
-            aria-hidden="true"
-            className="h-1.5 w-1.5 animate-pulse rounded-full bg-sand"
-          />
-          Live
+        <span className="flex flex-wrap items-center gap-3">
+          <span className="flex items-center gap-2 font-mono text-[9px] uppercase tracking-[0.3em] text-cream">
+            <span
+              aria-hidden="true"
+              className="h-1.5 w-1.5 animate-pulse rounded-full bg-sand"
+            />
+            Live
+          </span>
+
+          {voiceReady ? (
+            <button
+              type="button"
+              aria-pressed={voiceOn}
+              onClick={toggleVoice}
+              title="Read the questions aloud"
+              className={`border px-2.5 py-1.5 font-mono text-[8px] uppercase tracking-[0.22em] transition-colors duration-300 ${
+                voiceOn
+                  ? "border-cream/60 bg-cream/10 text-cream"
+                  : "border-sand/35 text-taupe hover:border-cream/50 hover:text-cream"
+              }`}
+            >
+              {voiceOn ? "Voice on" : "Voice off"}
+            </button>
+          ) : null}
+
+          {spoken && voiceList.length > 0 ? (
+            <label className="flex items-center gap-2">
+              <span className="sr-only">Question voice</span>
+              <select
+                value={voiceName}
+                onChange={(event) => chooseVoice(event.target.value)}
+                className="max-w-[190px] border border-sand/30 bg-ink px-2 py-1.5 font-mono text-[8px] uppercase tracking-[0.18em] text-cream"
+              >
+                {voiceList.map((voice) => (
+                  <option key={voice.name} value={voice.name}>
+                    {voice.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : null}
         </span>
 
         <span className="font-mono text-[9px] uppercase tracking-[0.24em] text-taupe">
-          {planSummary(plan)}
+          {focusSummary(focus)}
         </span>
 
         <span className="font-mono text-[9px] uppercase tracking-[0.24em] text-taupe">
@@ -550,7 +1034,7 @@ function LiveInterview({ plan, onEnd }: LiveInterviewProps) {
         </span>
       </div>
 
-      <div className="relative flex min-h-[620px] flex-col items-center justify-center px-6 pb-64 pt-16 sm:pb-60">
+      <div className="relative flex min-h-[680px] flex-col items-center justify-center px-6 pb-64 pt-14 sm:pb-60">
         <p className="font-mono text-[9px] uppercase tracking-[0.3em] text-sand">
           Metacog · interview loop
         </p>
@@ -636,6 +1120,196 @@ function LiveInterview({ plan, onEnd }: LiveInterviewProps) {
         <p className="mt-6 font-mono text-[9px] uppercase tracking-[0.26em] text-cream/80">
           {question.focus}
         </p>
+
+        {spoken ? (
+          <button
+            type="button"
+            onClick={narrate}
+            disabled={listening}
+            className="mt-4 border border-sand/40 px-4 py-2 font-mono text-[9px] uppercase tracking-[0.24em] text-cream transition-colors duration-300 hover:border-cream/70 hover:bg-cream/10 disabled:cursor-not-allowed disabled:border-sand/20 disabled:text-slate"
+          >
+            {capturing ? "Recording" : narrating ? "Playing" : "Play question"}
+          </button>
+        ) : null}
+
+        <section className="mt-7 w-full max-w-[56ch] border border-sand/25 bg-ink/40 px-4 py-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="flex items-center gap-2 font-mono text-[8px] uppercase tracking-[0.28em] text-sand">
+              {capturing ? (
+                <span
+                  aria-hidden="true"
+                  className="h-1.5 w-1.5 animate-pulse rounded-full bg-sand"
+                />
+              ) : null}
+              {captureLabel}
+              {capturing ? (
+                <span
+                  aria-hidden="true"
+                  title="Microphone level"
+                  className="h-1 w-14 overflow-hidden bg-sand/25"
+                >
+                  <span
+                    className="block h-1 bg-cream transition-[width] duration-100"
+                    style={{ width: `${Math.round(level * 100)}%` }}
+                  />
+                </span>
+              ) : null}
+            </p>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {micReady ? (
+                <button
+                  type="button"
+                  onClick={
+                    capturing ? () => void stopAnswer() : () => void startAnswer()
+                  }
+                  disabled={status === "starting" || status === "transcribing"}
+                  className={`border px-3 py-2 font-mono text-[8px] uppercase tracking-[0.22em] transition-colors duration-300 ${
+                    capturing
+                      ? "border-cream bg-cream text-ink"
+                      : "border-sand/40 text-cream hover:border-cream/70 hover:bg-cream/10"
+                  } disabled:cursor-not-allowed disabled:border-sand/20 disabled:text-slate`}
+                >
+                  {status === "transcribing"
+                    ? "Transcribing"
+                    : capturing
+                      ? "Stop"
+                      : entry
+                        ? "Record again"
+                        : "Start answering"}
+                </button>
+              ) : null}
+
+              {micReady ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void stopAnswer();
+                    setTyping((value) => !value);
+                  }}
+                  className="border border-sand/35 px-3 py-2 font-mono text-[8px] uppercase tracking-[0.22em] text-taupe transition-colors duration-300 hover:border-cream/50 hover:text-cream"
+                >
+                  {composing ? "Use the mic" : "Type instead"}
+                </button>
+              ) : null}
+            </div>
+          </div>
+
+          {composing ? (
+            <textarea
+              value={entry?.text ?? ""}
+              onChange={(event) => typeAnswer(event.target.value)}
+              rows={4}
+              placeholder="Type your answer."
+              className={`${FIELD_CLASS} mt-3 resize-none`}
+            />
+          ) : entry?.text ? (
+            <p className="mt-3 border-l border-sand/40 pl-3 text-[13px] leading-relaxed text-bone/85">
+              {entry.text}
+            </p>
+          ) : capturing ? (
+            <p className="mt-3 text-[12px] leading-relaxed text-taupe">
+              Recording. Answer out loud, then press stop.
+            </p>
+          ) : status === "transcribing" ? (
+            <p className="mt-3 text-[12px] leading-relaxed text-taupe">
+              Turning the recording into text.
+            </p>
+          ) : (
+            <p className="mt-3 text-[12px] leading-relaxed text-taupe">
+              Answer out loud, then press stop. The recording is transcribed by the
+              API when you stop.
+            </p>
+          )}
+
+          {entry && !listening && !entry.stats.empty ? (
+            <p className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[8px] uppercase tracking-[0.22em] text-taupe">
+              <span>{entry.stats.words} words</span>
+              {entry.stats.wordsPerMinute > 0 ? (
+                <span>{entry.stats.wordsPerMinute} wpm</span>
+              ) : null}
+              {entry.stats.seconds > 0 ? <span>{entry.stats.seconds}s</span> : null}
+              {entry.stats.seconds > 0 ? (
+                <span>{entry.stats.pauses} pauses</span>
+              ) : null}
+              {entry.stats.longestPause > 0 ? (
+                <span>longest {entry.stats.longestPause}s</span>
+              ) : null}
+              {entry.stats.fillers > 0 ? (
+                <span>{entry.stats.fillers} fillers</span>
+              ) : null}
+            </p>
+          ) : null}
+
+          {entry && !listening && !verdict ? (
+            <button
+              type="button"
+              onClick={() => void requestFeedback()}
+              disabled={grading || entry.stats.empty}
+              className="mt-3 border border-sand/40 px-3 py-2 font-mono text-[8px] uppercase tracking-[0.22em] text-cream transition-colors duration-300 hover:border-cream/70 hover:bg-cream/10 disabled:cursor-not-allowed disabled:border-sand/20 disabled:text-slate"
+            >
+              {grading ? "Reading your answer…" : "Get feedback"}
+            </button>
+          ) : null}
+
+          {verdict ? (
+            <div className="mt-3 border-t border-sand/20 pt-3">
+              <p className="flex flex-wrap items-baseline gap-3 font-mono text-[8px] uppercase tracking-[0.24em]">
+                <span className="text-cream">{verdict.verdict}</span>
+                <span className="text-taupe">{verdict.score}/100</span>
+              </p>
+
+              <ul className="mt-2 space-y-1.5">
+                {verdict.rubric.map((point) => (
+                  <li key={point.name} className="text-[11.5px] leading-snug">
+                    <span className={point.hit ? "text-cream" : "text-slate"}>
+                      {point.hit ? "✓" : "·"} {point.name}
+                    </span>
+                    {point.evidence ? (
+                      <span className="mt-0.5 block pl-3 text-[11px] italic leading-snug text-taupe/90">
+                        “{point.evidence}”
+                      </span>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+
+              {verdict.strengths.length > 0 ? (
+                <p className="mt-2 text-[11.5px] leading-relaxed text-taupe">
+                  Held: {verdict.strengths.join(" ")}
+                </p>
+              ) : null}
+
+              {verdict.gaps.length > 0 ? (
+                <p className="mt-1.5 text-[11.5px] leading-relaxed text-cream/85">
+                  Next: {verdict.gaps.join(" ")}
+                </p>
+              ) : null}
+
+              {verdict.modelAnswer ? (
+                <p className="mt-2 border-l border-sand/30 pl-3 text-[11.5px] leading-relaxed text-taupe">
+                  A strong answer: {verdict.modelAnswer}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+
+          {gradingFailed && !verdict ? (
+            <p className="mt-2 text-[11.5px] leading-relaxed text-cream/85">
+              Feedback is unavailable right now. Your answer is still kept.
+            </p>
+          ) : null}
+
+          {notice ? (
+            <p className="mt-2 text-[11.5px] leading-relaxed text-cream/85">{notice}</p>
+          ) : null}
+
+          {micProblem ? (
+            <p className="mt-2 text-[11.5px] leading-relaxed text-cream/85">
+              {MIC_MESSAGES[micProblem]}
+            </p>
+          ) : null}
+        </section>
       </div>
 
       <div className="absolute inset-x-0 bottom-0 flex items-end justify-between gap-4 border-t border-sand/20 bg-ink/60 px-4 pb-4 pt-4 backdrop-blur-sm sm:px-6">
@@ -646,7 +1320,9 @@ function LiveInterview({ plan, onEnd }: LiveInterviewProps) {
             {last ? null : (
               <button
                 type="button"
-                onClick={() => setIndex((value) => value + 1)}
+                onClick={() =>
+                  setIndex((value) => Math.min(value + 1, questions.length - 1))
+                }
                 className="group inline-flex items-center gap-3 bg-cream px-4 py-3 font-mono text-[9px] uppercase tracking-[0.24em] text-ink transition-colors duration-300 hover:bg-linen sm:px-5"
               >
                 Next question
@@ -664,14 +1340,230 @@ function LiveInterview({ plan, onEnd }: LiveInterviewProps) {
               onClick={onEnd}
               className="border border-sand/45 px-4 py-3 font-mono text-[9px] uppercase tracking-[0.24em] text-cream transition-colors duration-300 hover:border-cream/70 hover:bg-cream/10"
             >
-              {last ? "End interview" : "End early"}
+              {last ? "End & read the interview" : "End early"}
             </button>
           </div>
 
-          <p className="max-w-[40ch] text-right text-[11px] leading-relaxed text-taupe">
-            Speak your answer out loud, then take the next question. Nothing is recorded.
+          <p className="max-w-[42ch] text-right text-[11px] leading-relaxed text-taupe">
+            {answered} of {questions.length} answered and kept. The whole interview is read when
+            you end it.
           </p>
         </div>
+      </div>
+    </div>
+  );
+}
+
+type InterviewResultProps = {
+  focus: InterviewFocus | null;
+  questions: InterviewQuestion[];
+  answers: Record<string, AnswerEntry>;
+  feedback: Record<string, Evaluation>;
+  report: InterviewReport | null;
+  failed: boolean;
+  loading: boolean;
+  onRetry: () => void;
+  onAgain: () => void;
+  onChangeScope: () => void;
+};
+
+function InterviewResult({
+  focus,
+  questions,
+  answers,
+  feedback,
+  report,
+  failed,
+  loading,
+  onRetry,
+  onAgain,
+  onChangeScope,
+}: InterviewResultProps) {
+  const answered = questions.filter((question) => answers[question.id]);
+
+  return (
+    <div className="relative overflow-hidden border border-sand/30 bg-espresso/70">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-sand/20 px-5 py-3">
+        <span className="font-mono text-[9px] uppercase tracking-[0.3em] text-cream">
+          Result
+        </span>
+
+        <span className="font-mono text-[9px] uppercase tracking-[0.24em] text-taupe">
+          {focus ? focusSummary(focus) : "Interview"}
+        </span>
+
+        <span className="font-mono text-[9px] uppercase tracking-[0.24em] text-taupe">
+          {answered.length} / {questions.length} answered
+        </span>
+      </div>
+
+      {loading ? (
+        <div className="flex min-h-[420px] flex-col items-center justify-center gap-4 px-6 text-center">
+          <span aria-hidden="true" className="h-2 w-2 animate-pulse rounded-full bg-sand" />
+          <p className="font-mono text-[9px] uppercase tracking-[0.3em] text-sand">
+            Reading the whole interview
+          </p>
+          <p className="max-w-[46ch] text-[13px] leading-relaxed text-taupe">
+            One call reads every answer together, so the scores can be compared with each
+            other rather than judged one at a time.
+          </p>
+        </div>
+      ) : report ? (
+        <div className="px-5 py-7 sm:px-8">
+          <p className="font-mono text-[9px] uppercase tracking-[0.3em] text-sand">
+            Interview result
+          </p>
+
+          <p className="mt-3 flex flex-wrap items-baseline gap-4">
+            <span className="font-display text-[clamp(2rem,4.4vw,3.2rem)] leading-none text-bone">
+              {report.verdict}
+            </span>
+            <span className="font-mono text-[11px] uppercase tracking-[0.24em] text-cream">
+              {report.score}/100
+            </span>
+          </p>
+
+          {report.summary ? (
+            <p className="mt-4 max-w-[62ch] text-[13.5px] leading-relaxed text-taupe">
+              {report.summary}
+            </p>
+          ) : null}
+
+          <ul className="mt-7 space-y-3">
+            {report.questions.map((row) => (
+              <li
+                key={row.index}
+                className="grid gap-1.5 border-t border-sand/20 pt-3 sm:grid-cols-[auto_1fr_auto] sm:gap-4"
+              >
+                <span className="font-mono text-[9px] tracking-[0.26em] text-cream">
+                  {String(row.index).padStart(2, "0")}
+                </span>
+                <span>
+                  <span className="block font-mono text-[9px] uppercase tracking-[0.22em] text-taupe">
+                    {row.focus}
+                  </span>
+                  {row.gap ? (
+                    <span className="mt-1 block max-w-[62ch] text-[12.5px] leading-relaxed text-bone/85">
+                      {row.gap}
+                    </span>
+                  ) : null}
+                </span>
+                <span className="font-mono text-[10px] tracking-[0.2em] text-cream sm:text-right">
+                  {row.score}
+                </span>
+              </li>
+            ))}
+          </ul>
+
+          {report.themes.length > 0 ? (
+            <div className="mt-7">
+              <p className="font-mono text-[9px] uppercase tracking-[0.3em] text-sand">
+                Across the answers
+              </p>
+              <ul className="mt-3 space-y-3">
+                {report.themes.map((theme) => (
+                  <li key={theme.name}>
+                    <span className="block font-display text-xl leading-tight text-bone">
+                      {theme.name}
+                    </span>
+                    {theme.detail ? (
+                      <span className="mt-1 block max-w-[62ch] text-[12.5px] leading-relaxed text-taupe">
+                        {theme.detail}
+                      </span>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+
+          {report.nextSteps.length > 0 ? (
+            <div className="mt-7 border-t border-sand/20 pt-5">
+              <p className="font-mono text-[9px] uppercase tracking-[0.3em] text-sand">
+                This week
+              </p>
+              <ul className="mt-3 space-y-2 text-[12.5px] leading-relaxed text-cream/85">
+                {report.nextSteps.map((step) => (
+                  <li key={step}>{step}</li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+        </div>
+      ) : (
+        <div className="px-5 py-7 sm:px-8">
+          <p className="font-mono text-[9px] uppercase tracking-[0.3em] text-sand">
+            Report unavailable
+          </p>
+
+          <p className="mt-3 max-w-[58ch] text-[13px] leading-relaxed text-taupe">
+            {failed
+              ? "The whole-interview report could not be generated right now. Every answer is kept below."
+              : "No answer was given, so there is nothing to read yet."}
+          </p>
+
+          {answered.length > 0 ? (
+            <ul className="mt-5 space-y-2">
+              {answered.map((question, position) => {
+                const entry = answers[question.id];
+                const reading = feedback[question.id];
+
+                return (
+                  <li
+                    key={question.id}
+                    className="flex flex-wrap items-baseline gap-3 border-t border-sand/20 pt-2 text-[12px] text-taupe"
+                  >
+                    <span className="font-mono text-[9px] tracking-[0.26em] text-cream">
+                      {String(position + 1).padStart(2, "0")}
+                    </span>
+                    <span className="font-mono text-[9px] uppercase tracking-[0.22em]">
+                      {question.focus}
+                    </span>
+                    <span>{entry?.stats.words ?? 0} words</span>
+                    {reading ? (
+                      <span className="text-cream">{reading.score}/100</span>
+                    ) : null}
+                  </li>
+                );
+              })}
+            </ul>
+          ) : null}
+
+          {failed ? (
+            <button
+              type="button"
+              onClick={onRetry}
+              className="mt-5 border border-sand/40 px-4 py-2.5 font-mono text-[9px] uppercase tracking-[0.24em] text-cream transition-colors duration-300 hover:border-cream/70 hover:bg-cream/10"
+            >
+              Try the report again
+            </button>
+          ) : null}
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-center gap-4 border-t border-sand/20 px-5 py-4">
+        <button
+          type="button"
+          onClick={onAgain}
+          disabled={questions.length === 0}
+          className="group inline-flex items-center gap-3 bg-cream px-5 py-3 font-mono text-[9px] uppercase tracking-[0.24em] text-ink transition-colors duration-300 hover:bg-linen disabled:cursor-not-allowed disabled:bg-cream/35"
+        >
+          Run it again
+          <span
+            aria-hidden="true"
+            className="transition-transform duration-500 group-hover:translate-x-1"
+          >
+            →
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onChangeScope}
+          className="border border-sand/45 px-4 py-3 font-mono text-[9px] uppercase tracking-[0.24em] text-cream transition-colors duration-300 hover:border-cream/70 hover:bg-cream/10"
+        >
+          Change the scope
+        </button>
       </div>
     </div>
   );
