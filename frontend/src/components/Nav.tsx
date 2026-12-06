@@ -1,5 +1,6 @@
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { useEffect, useState } from "react";
+import { useSession } from "../lib/auth";
 import { EASE, Shell } from "./primitives";
 import { ThemeSwitcher } from "./ThemeSwitcher";
 
@@ -14,6 +15,7 @@ const LINKS = [
 export function Nav() {
   const [scrolled, setScrolled] = useState(false);
   const [open, setOpen] = useState(false);
+  const { session } = useSession();
   const reduce = useReducedMotion();
 
   useEffect(() => {
@@ -84,10 +86,10 @@ export function Nav() {
         <div className="flex shrink-0 items-center gap-2">
           <ThemeSwitcher />
           <a
-            href="#/auth"
+            href={session ? "#/dashboard" : "#/auth"}
             className="hidden items-center gap-2 whitespace-nowrap bg-cream px-5 py-3 font-mono text-[10px] uppercase tracking-[0.24em] text-ink transition-colors duration-300 hover:bg-linen sm:inline-flex"
           >
-            Get started
+            {session ? "Dashboard" : "Get started"}
             <span aria-hidden="true">→</span>
           </a>
           <button
@@ -131,11 +133,11 @@ export function Nav() {
                   </a>
                 ))}
                 <a
-                  href="#/auth"
+                  href={session ? "#/dashboard" : "#/auth"}
                   onClick={() => setOpen(false)}
                   className="mt-6 inline-flex items-center justify-center gap-2 bg-cream px-5 py-4 font-mono text-[10px] uppercase tracking-[0.24em] text-ink"
                 >
-                  Get started
+                  {session ? "Dashboard" : "Get started"}
                   <span aria-hidden="true">→</span>
                 </a>
               </Shell>

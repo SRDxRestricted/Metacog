@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { AssistantPage } from "./components/AssistantPage";
 import { AuthPage } from "./components/AuthPage";
+import { DashboardPage } from "./components/DashboardPage";
 import { FinalCta } from "./components/FinalCta";
 import { Footer } from "./components/Footer";
 import { Hero } from "./components/Hero";
@@ -15,19 +16,35 @@ import { Problem } from "./components/Problem";
 import { SkillIntelligence } from "./components/SkillIntelligence";
 import { SkillsPage } from "./components/SkillsPage";
 import { WorkspaceChat } from "./components/WorkspaceChat";
+import { useSession } from "./lib/auth";
 
 type Route =
   | { page: "home" }
   | { page: "auth" }
+  | { page: "dashboard" }
   | { page: "hub" }
   | { page: "workspace"; workspaceId: string }
   | { page: "studio" }
   | { page: "assistant" }
   | { page: "skills" };
 
+/** Every page except the landing page and the auth page needs a session. */
+const PROTECTED: Route["page"][] = [
+  "dashboard",
+  "hub",
+  "workspace",
+  "studio",
+  "assistant",
+  "skills",
+];
+
 function parseRoute(hash: string): Route {
   if (hash.startsWith("#/auth")) {
     return { page: "auth" };
+  }
+
+  if (hash === "#/dashboard" || hash === "#/dashboard/") {
+    return { page: "dashboard" };
   }
 
   if (hash === "#/knowledge" || hash === "#/knowledge/") {
@@ -67,9 +84,23 @@ function useHashRoute() {
   return hash;
 }
 
+function Waiting() {
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-ink">
+      <span className="font-mono text-[10px] uppercase tracking-[0.3em] text-sand">
+        Checking your session…
+      </span>
+    </div>
+  );
+}
+
 export default function App() {
   const hash = useHashRoute();
   const route = parseRoute(hash);
+  const { session, loading } = useSession();
+
+  const needsAuth = PROTECTED.includes(route.page);
+  const blocked = needsAuth && !loading && !session;
 
   useEffect(() => {
     if (route.page !== "home") {
@@ -77,8 +108,26 @@ export default function App() {
     }
   }, [route.page, hash]);
 
+  useEffect(() => {
+    if (blocked) {
+      window.location.hash = "#/auth";
+    }
+  }, [blocked]);
+
+  if (loading && needsAuth) {
+    return <Waiting />;
+  }
+
+  if (blocked) {
+    return <Waiting />;
+  }
+
   if (route.page === "auth") {
     return <AuthPage />;
+  }
+
+  if (route.page === "dashboard") {
+    return <DashboardPage />;
   }
 
   if (route.page === "hub") {
@@ -105,7 +154,7 @@ export default function App() {
     <div className="grain relative min-h-screen bg-ink text-bone">
       <a
         href="#main"
-        className="sr-only focus:not-sr-only focus:fixed focus:left-6 focus:top-6 focus:z-[60] focus:bg-bone focus:px-4 focus:py-2 focus:font-mono focus:text-[11px] focus:uppercase focus:tracking-[0.2em] focus:text-ink"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-6 focus:top-6 focus:z-[60] focus:bg-bone focus:px-4 focus:py-2 focus:font-mono focus:text-[11px] uppercase tracking-[0.2em] focus:text-ink"
       >
         Skip to content
       </a>

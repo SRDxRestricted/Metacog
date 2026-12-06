@@ -1,15 +1,26 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
+import {
+  onAuthEvent,
+  requestPasswordReset,
+  signIn,
+  signOut,
+  signUp,
+  updatePassword,
+  useSession,
+} from "../lib/auth";
+import { supabaseConfigHint, supabaseConfigured } from "../lib/supabase";
 import { ThemeSwitcher } from "./ThemeSwitcher";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 type Mode = "signin" | "signup";
-type View = "auth" | "forgot";
+type View = "auth" | "forgot" | "reset";
 type FieldErrors = {
   fullName?: boolean;
   email?: boolean;
   password?: boolean;
+  confirm?: boolean;
 };
 
 const CARD =
@@ -26,8 +37,6 @@ const INPUT_PLAIN = `${INPUT_BASE} px-3.5`;
 const ACTION_BASE =
   "inline-flex w-full items-center justify-center gap-2 rounded-[4px] px-6 py-3.5 text-[14px] font-semibold tracking-[0.1px] transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate focus-visible:ring-offset-2 focus-visible:ring-offset-paper";
 const PRIMARY_ACTION = `${ACTION_BASE} bg-ink text-bone hover:bg-slate disabled:cursor-not-allowed disabled:opacity-70`;
-const OAUTH_ACTION =
-  "inline-flex w-full items-center justify-center gap-2.5 rounded-[4px] border border-slate bg-paper px-4 py-2.5 text-[14px] font-semibold text-ink transition-colors duration-150 hover:bg-ink hover:text-bone focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate";
 
 type IconProps = { className?: string };
 
@@ -124,44 +133,6 @@ function EyeOffIcon({ className = "h-5 w-5" }: IconProps) {
   );
 }
 
-function GoogleIcon() {
-  return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path
-        d="M21.805 10.023H12.18v3.955h5.515c-.238 1.275-.96 2.355-2.047 3.078v2.558h3.312c1.937-1.784 3.055-4.41 3.055-7.535 0-.695-.063-1.365-.21-2.056Z"
-        fill="currentColor"
-      />
-      <path
-        d="M12.18 22c2.765 0 5.085-.916 6.78-2.486l-3.312-2.558c-.916.615-2.088.978-3.468.978-2.665 0-4.922-1.8-5.73-4.218H3.033v2.64C4.718 19.705 8.18 22 12.18 22Z"
-        fill="currentColor"
-        opacity="0.8"
-      />
-      <path
-        d="M6.45 13.716a5.98 5.98 0 0 1 0-3.432v-2.64H3.033a9.992 9.992 0 0 0 0 8.712l3.417-2.64Z"
-        fill="currentColor"
-        opacity="0.65"
-      />
-      <path
-        d="M12.18 6.066c1.504 0 2.854.517 3.916 1.532l2.938-2.938C17.26 3.005 14.94 2 12.18 2 8.18 2 4.718 4.295 3.033 7.644l3.417 2.64c.808-2.418 3.065-4.218 5.73-4.218Z"
-        fill="currentColor"
-        opacity="0.9"
-      />
-    </svg>
-  );
-}
-
-function GitHubIcon() {
-  return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-      <path
-        fillRule="evenodd"
-        clipRule="evenodd"
-        d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z"
-      />
-    </svg>
-  );
-}
-
 function Spinner({ className = "h-4 w-4" }: IconProps) {
   return (
     <svg
@@ -191,24 +162,26 @@ function initialMode(): Mode {
   return window.location.hash.includes("mode=signup") ? "signup" : "signin";
 }
 
+/** A recovery link comes back with `type=recovery` before Supabase consumes it. */
+function initialView(): View {
+  const url = `${window.location.search}${window.location.hash}`;
+  return url.includes("type=recovery") ? "reset" : "auth";
+}
+
 export function AuthPage() {
+  const { session, loading } = useSession();
   const [mode, setMode] = useState<Mode>(initialMode);
-  const [view, setView] = useState<View>("auth");
+  const [view, setView] = useState<View>(initialView);
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
+  const [recoveryEmail, setRecoveryEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
   const [showPassword, setShowPassword] = useState(false);
-  const [remember, setRemember] = useState(false);
   const [errors, setErrors] = useState<FieldErrors>({});
   const [submitting, setSubmitting] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-
-  const [recoveryEmail, setRecoveryEmail] = useState("");
-  const [recoveryEmailError, setRecoveryEmailError] = useState(false);
-  const [recoverySending, setRecoverySending] = useState(false);
-  const [recoverySent, setRecoverySent] = useState(false);
-
-  const timers = useRef<number[]>([]);
 
   useEffect(() => {
     const previousTitle = document.title;
@@ -219,38 +192,40 @@ export function AuthPage() {
     };
   }, []);
 
-  useEffect(() => {
-    const pending = timers.current;
-
-    return () => {
-      pending.forEach((timer) => window.clearTimeout(timer));
-    };
-  }, []);
-
-  function later(callback: () => void, delay: number) {
-    timers.current.push(window.setTimeout(callback, delay));
-  }
+  // Supabase emits this when the emailed recovery link is exchanged for a
+  // session; the form that follows is where the new password is set.
+  useEffect(
+    () =>
+      onAuthEvent((event) => {
+        if (event === "PASSWORD_RECOVERY") {
+          setView("reset");
+          setNotice(null);
+          setFormError(null);
+        }
+      }),
+    [],
+  );
 
   function switchMode(next: Mode) {
     setMode(next);
     setView("auth");
     setErrors({});
+    setFormError(null);
     setNotice(null);
   }
 
   function openRecovery() {
     setView("forgot");
     setErrors({});
+    setFormError(null);
     setNotice(null);
-    setRecoverySent(false);
-    setRecoveryEmailError(false);
 
     if (!recoveryEmail && email.trim()) {
       setRecoveryEmail(email.trim());
     }
   }
 
-  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
 
     if (submitting) {
@@ -271,50 +246,100 @@ export function AuthPage() {
       next.password = true;
     }
 
+    if (mode === "signup" && password !== confirm) {
+      next.confirm = true;
+    }
+
     setErrors(next);
+    setFormError(null);
     setNotice(null);
 
-    if (next.fullName || next.email || next.password) {
+    if (next.fullName || next.email || next.password || next.confirm) {
       return;
     }
 
     setSubmitting(true);
 
-    later(() => {
-      setSubmitting(false);
-      setNotice(
-        mode === "signup"
-          ? "Account created. Entering your Knowledge Hub..."
-          : "Authenticated. Entering your Knowledge Hub...",
-      );
-    }, 1100);
+    const result =
+      mode === "signup"
+        ? await signUp(fullName, email.trim(), password)
+        : await signIn(email.trim(), password);
+
+    setSubmitting(false);
+
+    if (!result.ok) {
+      setFormError(result.message);
+      return;
+    }
+
+    if (!result.signedIn) {
+      setNotice(result.notice ?? "Check your inbox to continue.");
+      return;
+    }
+
+    window.location.hash = "#/dashboard";
   }
 
-  function handleRecovery(event: FormEvent<HTMLFormElement>) {
+  async function handleRecovery(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
 
-    if (recoverySending) {
-      return;
-    }
-
-    setRecoverySent(false);
-
     if (!EMAIL_PATTERN.test(recoveryEmail.trim())) {
-      setRecoveryEmailError(true);
+      setErrors({ email: true });
       return;
     }
 
-    setRecoveryEmailError(false);
-    setRecoverySending(true);
+    setErrors({});
+    setFormError(null);
+    setNotice(null);
+    setSubmitting(true);
 
-    later(() => {
-      setRecoverySending(false);
-      setRecoverySent(true);
-    }, 900);
+    const result = await requestPasswordReset(recoveryEmail.trim());
+
+    setSubmitting(false);
+
+    if (!result.ok) {
+      setFormError(result.message);
+      return;
+    }
+
+    setNotice("Recovery link sent. Check your inbox, then follow it to set a new password.");
   }
 
-  function handleOAuth(provider: string) {
-    setNotice(`Connecting with ${provider}...`);
+  async function handleNewPassword(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+
+    const next: FieldErrors = {};
+
+    if (password.length < 8) {
+      next.password = true;
+    }
+
+    if (password !== confirm) {
+      next.confirm = true;
+    }
+
+    setErrors(next);
+    setFormError(null);
+    setNotice(null);
+
+    if (next.password || next.confirm) {
+      return;
+    }
+
+    setSubmitting(true);
+
+    const result = await updatePassword(password);
+
+    setSubmitting(false);
+
+    if (!result.ok) {
+      setFormError(result.message);
+      return;
+    }
+
+    setPassword("");
+    setConfirm("");
+    window.location.hash = "#/dashboard";
   }
 
   const submitLabel = submitting
@@ -324,6 +349,393 @@ export function AuthPage() {
     : mode === "signup"
       ? "Create Account"
       : "Sign In";
+
+  function renderBody() {
+    if (loading) {
+      return (
+        <div className="flex items-center justify-center gap-2 py-10 text-[13px] text-slate">
+          <Spinner />
+          <span>Checking your session...</span>
+        </div>
+      );
+    }
+
+    if (session && view === "auth") {
+      return (
+        <>
+          <header className="mb-6 text-center">
+            <h1 className="mb-1 text-balance text-[28px] font-bold leading-[34px] tracking-[-0.5px] text-ink">
+              You are signed in
+            </h1>
+            <p className="text-pretty text-[14px] leading-[22px] text-slate">
+              {session.user.email}
+            </p>
+          </header>
+
+          <div className="flex flex-col gap-3">
+            <a href="#/dashboard" className={PRIMARY_ACTION}>
+              <span>Go to Dashboard</span>
+              <span aria-hidden="true">→</span>
+            </a>
+            <button
+              type="button"
+              onClick={() => void signOut()}
+              className="inline-flex w-full items-center justify-center gap-2 rounded-[4px] border border-slate px-4 py-2.5 text-[14px] font-semibold text-ink transition-colors duration-150 hover:bg-ink hover:text-bone focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate"
+            >
+              Sign out
+            </button>
+          </div>
+        </>
+      );
+    }
+
+    if (view === "forgot" || view === "reset") {
+      const recovering = view === "reset";
+
+      return (
+        <>
+          <header className="mb-6 text-center">
+            <h1 className="mb-1 text-balance text-[28px] font-bold leading-[34px] tracking-[-0.5px] text-ink">
+              {recovering ? "Set a new password" : "Recover your account"}
+            </h1>
+            <p className="text-pretty text-[14px] leading-[22px] text-slate">
+              {recovering
+                ? "Choose the password you will use from now on."
+                : "We will email you a link that lets you choose a new password."}
+            </p>
+          </header>
+
+          {formError && (
+            <p role="alert" className={`${ERROR} mb-4 rounded-[4px] border border-[#93000A]/30 bg-[#93000A]/5 p-3`}>
+              {formError}
+            </p>
+          )}
+
+          {notice && (
+            <div
+              role="status"
+              className="mb-4 flex items-center gap-2 rounded-[4px] border border-slate bg-bone p-4 text-ink"
+            >
+              <CheckIcon className="h-5 w-5 shrink-0" />
+              <span className="text-[13px] leading-[18px]">{notice}</span>
+            </div>
+          )}
+
+          <form
+            noValidate
+            onSubmit={recovering ? handleNewPassword : handleRecovery}
+            className="flex flex-col gap-4"
+          >
+            {!recovering && (
+              <div className="flex flex-col gap-1.5">
+                <label className="flex w-full flex-col gap-1.5">
+                  <span className={LABEL}>Account email</span>
+                  <div className="relative flex items-center">
+                    <MailIcon className="pointer-events-none absolute left-3 h-[18px] w-[18px] text-slate" />
+                    <input
+                      type="email"
+                      value={recoveryEmail}
+                      onChange={(event) => setRecoveryEmail(event.target.value)}
+                      autoComplete="email"
+                      inputMode="email"
+                      placeholder="maya.lin@stanford.edu"
+                      aria-invalid={errors.email || undefined}
+                      aria-describedby="auth-recovery-error"
+                      className={INPUT_ICON}
+                    />
+                  </div>
+                </label>
+                <span
+                  id="auth-recovery-error"
+                  role="alert"
+                  className={errors.email ? ERROR : "hidden"}
+                >
+                  Enter the email associated with your Metacog account.
+                </span>
+              </div>
+            )}
+
+            {recovering && (
+              <>
+                <div className="flex flex-col gap-1.5">
+                  <label className="flex w-full flex-col gap-1.5">
+                    <span className={LABEL}>New password</span>
+                    <div className="relative flex items-center">
+                      <LockIcon className="pointer-events-none absolute left-3 h-[18px] w-[18px] text-slate" />
+                      <input
+                        type={showPassword ? "text" : "password"}
+                        value={password}
+                        onChange={(event) => setPassword(event.target.value)}
+                        autoComplete="new-password"
+                        placeholder="At least 8 characters"
+                        aria-invalid={errors.password || undefined}
+                        aria-describedby="auth-newpassword-error"
+                        className={INPUT_PASSWORD}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((value) => !value)}
+                        aria-label={showPassword ? "Hide password" : "Show password"}
+                        className="absolute right-2.5 inline-flex items-center justify-center rounded-[4px] p-1 text-slate transition-colors duration-150 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate"
+                      >
+                        {showPassword ? <EyeOffIcon /> : <EyeIcon />}
+                      </button>
+                    </div>
+                  </label>
+                  <span
+                    id="auth-newpassword-error"
+                    role="alert"
+                    className={errors.password ? ERROR : "hidden"}
+                  >
+                    Password must be at least 8 characters.
+                  </span>
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <label className="flex w-full flex-col gap-1.5">
+                    <span className={LABEL}>Confirm new password</span>
+                    <div className="relative flex items-center">
+                      <LockIcon className="pointer-events-none absolute left-3 h-[18px] w-[18px] text-slate" />
+                      <input
+                        type={showPassword ? "text" : "password"}
+                        value={confirm}
+                        onChange={(event) => setConfirm(event.target.value)}
+                        autoComplete="new-password"
+                        placeholder="Repeat the password"
+                        aria-invalid={errors.confirm || undefined}
+                        aria-describedby="auth-confirm-error"
+                        className={INPUT_ICON}
+                      />
+                    </div>
+                  </label>
+                  <span
+                    id="auth-confirm-error"
+                    role="alert"
+                    className={errors.confirm ? ERROR : "hidden"}
+                  >
+                    Passwords do not match.
+                  </span>
+                </div>
+              </>
+            )}
+
+            <button type="submit" disabled={submitting} className={PRIMARY_ACTION}>
+              {submitting && <Spinner />}
+              <span>
+                {recovering
+                  ? submitting
+                    ? "Saving..."
+                    : "Save New Password"
+                  : submitting
+                    ? "Sending..."
+                    : "Send Recovery Link"}
+              </span>
+            </button>
+          </form>
+
+          <footer className="mt-6 border-t border-taupe pt-4 text-center">
+            <button
+              type="button"
+              onClick={() => switchMode("signin")}
+              className="inline-flex items-center gap-1.5 rounded-[4px] text-[12px] font-medium text-slate underline underline-offset-4 transition-colors duration-150 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate"
+            >
+              <span aria-hidden="true">←</span>
+              <span>Back to Sign In</span>
+            </button>
+          </footer>
+        </>
+      );
+    }
+
+    return (
+      <>
+        <header className="mb-6 text-center">
+          <h1 className="mb-1 text-balance text-[28px] font-bold leading-[34px] tracking-[-0.5px] text-ink">
+            {mode === "signup" ? "Begin Your Journey" : "Resume Your Journey"}
+          </h1>
+          <p className="text-pretty text-[14px] leading-[22px] text-slate">
+            {mode === "signup"
+              ? "Create your Knowledge Hub and Career Roadmap."
+              : "Access your Knowledge Hub and Career Roadmap."}
+          </p>
+        </header>
+
+        {!supabaseConfigured && (
+          <p
+            role="status"
+            className="mb-4 rounded-[4px] border border-slate bg-bone p-4 text-[13px] leading-[18px] text-ink"
+          >
+            {supabaseConfigHint}
+          </p>
+        )}
+
+        {formError && (
+          <p
+            role="alert"
+            className={`${ERROR} mb-4 rounded-[4px] border border-[#93000A]/30 bg-[#93000A]/5 p-3`}
+          >
+            {formError}
+          </p>
+        )}
+
+        {notice && (
+          <div
+            role="status"
+            className="mb-4 flex items-center gap-2 rounded-[4px] border border-slate bg-ink p-4 text-bone"
+          >
+            <CheckIcon className="h-5 w-5 shrink-0" />
+            <span className="text-[13px] leading-[18px]">{notice}</span>
+          </div>
+        )}
+
+        <form noValidate onSubmit={handleSubmit} className="flex flex-col gap-4">
+          {mode === "signup" && (
+            <div className="flex flex-col gap-1.5">
+              <label className="flex w-full flex-col gap-1.5">
+                <span className={LABEL}>Full name</span>
+                <input
+                  type="text"
+                  value={fullName}
+                  onChange={(event) => setFullName(event.target.value)}
+                  autoComplete="name"
+                  placeholder="Maya Lin"
+                  aria-invalid={errors.fullName || undefined}
+                  aria-describedby="auth-fullname-error"
+                  className={INPUT_PLAIN}
+                />
+              </label>
+              <span
+                id="auth-fullname-error"
+                role="alert"
+                className={errors.fullName ? ERROR : "hidden"}
+              >
+                Please enter your full name.
+              </span>
+            </div>
+          )}
+
+          <div className="flex flex-col gap-1.5">
+            <label className="flex w-full flex-col gap-1.5">
+              <span className={LABEL}>Email</span>
+              <div className="relative flex items-center">
+                <MailIcon className="pointer-events-none absolute left-3 h-[18px] w-[18px] text-slate" />
+                <input
+                  type="email"
+                  value={email}
+                  onChange={(event) => setEmail(event.target.value)}
+                  autoComplete="email"
+                  inputMode="email"
+                  placeholder="maya.lin@stanford.edu"
+                  aria-invalid={errors.email || undefined}
+                  aria-describedby="auth-email-error"
+                  className={INPUT_ICON}
+                />
+              </div>
+            </label>
+            <span id="auth-email-error" role="alert" className={errors.email ? ERROR : "hidden"}>
+              Enter a valid email address.
+            </span>
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <label className="flex w-full flex-col gap-1.5">
+              <span className={LABEL}>Password</span>
+              <div className="relative flex items-center">
+                <LockIcon className="pointer-events-none absolute left-3 h-[18px] w-[18px] text-slate" />
+                <input
+                  type={showPassword ? "text" : "password"}
+                  value={password}
+                  onChange={(event) => setPassword(event.target.value)}
+                  autoComplete={mode === "signup" ? "new-password" : "current-password"}
+                  placeholder={
+                    mode === "signup"
+                      ? "Create a password (8+ chars)"
+                      : "Enter your password"
+                  }
+                  aria-invalid={errors.password || undefined}
+                  aria-describedby="auth-password-error"
+                  className={INPUT_PASSWORD}
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((value) => !value)}
+                  aria-label={showPassword ? "Hide password" : "Show password"}
+                  className="absolute right-2.5 inline-flex items-center justify-center rounded-[4px] p-1 text-slate transition-colors duration-150 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate"
+                >
+                  {showPassword ? <EyeOffIcon /> : <EyeIcon />}
+                </button>
+              </div>
+            </label>
+            <span
+              id="auth-password-error"
+              role="alert"
+              className={errors.password ? ERROR : "hidden"}
+            >
+              Password must be at least 8 characters.
+            </span>
+          </div>
+
+          {mode === "signup" && (
+            <div className="flex flex-col gap-1.5">
+              <label className="flex w-full flex-col gap-1.5">
+                <span className={LABEL}>Confirm password</span>
+                <div className="relative flex items-center">
+                  <LockIcon className="pointer-events-none absolute left-3 h-[18px] w-[18px] text-slate" />
+                  <input
+                    type={showPassword ? "text" : "password"}
+                    value={confirm}
+                    onChange={(event) => setConfirm(event.target.value)}
+                    autoComplete="new-password"
+                    placeholder="Repeat the password"
+                    aria-invalid={errors.confirm || undefined}
+                    aria-describedby="auth-confirm-error"
+                    className={INPUT_ICON}
+                  />
+                </div>
+              </label>
+              <span
+                id="auth-confirm-error"
+                role="alert"
+                className={errors.confirm ? ERROR : "hidden"}
+              >
+                Passwords do not match.
+              </span>
+            </div>
+          )}
+
+          {mode === "signin" && (
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={openRecovery}
+                className="rounded-[4px] text-[12px] font-medium text-slate underline underline-offset-4 transition-colors duration-150 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate"
+              >
+                Forgot Password?
+              </button>
+            </div>
+          )}
+
+          <button type="submit" disabled={submitting} className={`${PRIMARY_ACTION} mt-1`}>
+            {submitting && <Spinner />}
+            <span>{submitLabel}</span>
+          </button>
+        </form>
+
+        <footer className="mt-6 border-t border-taupe pt-4 text-center">
+          <p className="text-[13px] leading-[18px] text-slate">
+            <span>{mode === "signup" ? "Already have an account?" : "New to Metacog?"}</span>
+            <button
+              type="button"
+              onClick={() => switchMode(mode === "signup" ? "signin" : "signup")}
+              className="ml-1 rounded-[4px] text-[12px] font-medium text-slate underline underline-offset-4 transition-colors duration-150 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate"
+            >
+              {mode === "signup" ? "Sign in" : "Create your account"}
+            </button>
+          </p>
+        </footer>
+      </>
+    );
+  }
 
   return (
     <div className="relative flex min-h-screen items-center justify-center overflow-hidden bg-ink px-4 py-12 font-jakarta text-ink antialiased selection:bg-slate selection:text-bone sm:px-8">
@@ -340,256 +752,7 @@ export function AuthPage() {
       </div>
 
       <main className="relative z-10 w-full max-w-md">
-        <article className={CARD}>
-          <header className="mb-6 text-center">
-            <h1 className="mb-1 text-balance text-[28px] font-bold leading-[34px] tracking-[-0.5px] text-ink">
-              {mode === "signup" ? "Begin Your Journey" : "Resume Your Journey"}
-            </h1>
-            <p className="text-pretty text-[14px] leading-[22px] text-slate">
-              {mode === "signup"
-                ? "Create your Knowledge Hub and Career Roadmap."
-                : "Access your Knowledge Hub and Career Roadmap."}
-            </p>
-          </header>
-
-          {notice && (
-            <div
-              role="status"
-              className="mb-4 flex items-center gap-2 rounded-[4px] border border-slate bg-ink p-4 text-bone"
-            >
-              <CheckIcon className="h-5 w-5 shrink-0" />
-              <span className="text-[13px] leading-[18px]">{notice}</span>
-            </div>
-          )}
-
-          {view === "auth" ? (
-            <>
-              <div className="mb-6 grid grid-cols-1 gap-2">
-                <button
-                  type="button"
-                  onClick={() => handleOAuth("Google")}
-                  className={OAUTH_ACTION}
-                >
-                  <GoogleIcon />
-                  <span>Continue with Google</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => handleOAuth("GitHub")}
-                  className={OAUTH_ACTION}
-                >
-                  <GitHubIcon />
-                  <span>Continue with GitHub</span>
-                </button>
-              </div>
-
-              <div className="mb-6 flex items-center gap-2" role="separator">
-                <span className="h-px flex-1 bg-taupe" />
-                <span className="text-[12px] font-medium tracking-[0.25px] text-slate">
-                  {mode === "signup" ? "or sign up with email" : "or sign in with email"}
-                </span>
-                <span className="h-px flex-1 bg-taupe" />
-              </div>
-
-              <form noValidate onSubmit={handleSubmit} className="flex flex-col gap-4">
-                {mode === "signup" && (
-                  <div className="flex flex-col gap-1.5">
-                    <label className="flex w-full flex-col gap-1.5">
-                      <span className={LABEL}>Full name</span>
-                      <input
-                        type="text"
-                        value={fullName}
-                        onChange={(event) => setFullName(event.target.value)}
-                        autoComplete="name"
-                        placeholder="Maya Lin"
-                        aria-invalid={errors.fullName || undefined}
-                        aria-describedby="auth-fullname-error"
-                        className={INPUT_PLAIN}
-                      />
-                    </label>
-                    <span
-                      id="auth-fullname-error"
-                      role="alert"
-                      className={errors.fullName ? ERROR : "hidden"}
-                    >
-                      Please enter your full name.
-                    </span>
-                  </div>
-                )}
-
-                <div className="flex flex-col gap-1.5">
-                  <label className="flex w-full flex-col gap-1.5">
-                    <span className={LABEL}>Email</span>
-                    <div className="relative flex items-center">
-                      <MailIcon className="pointer-events-none absolute left-3 h-[18px] w-[18px] text-slate" />
-                      <input
-                        type="email"
-                        value={email}
-                        onChange={(event) => setEmail(event.target.value)}
-                        autoComplete="email"
-                        inputMode="email"
-                        placeholder="maya.lin@stanford.edu"
-                        aria-invalid={errors.email || undefined}
-                        aria-describedby="auth-email-error"
-                        className={INPUT_ICON}
-                      />
-                    </div>
-                  </label>
-                  <span
-                    id="auth-email-error"
-                    role="alert"
-                    className={errors.email ? ERROR : "hidden"}
-                  >
-                    Enter a valid email address.
-                  </span>
-                </div>
-
-                <div className="flex flex-col gap-1.5">
-                  <label className="flex w-full flex-col gap-1.5">
-                    <span className={LABEL}>Password</span>
-                    <div className="relative flex items-center">
-                      <LockIcon className="pointer-events-none absolute left-3 h-[18px] w-[18px] text-slate" />
-                      <input
-                        type={showPassword ? "text" : "password"}
-                        value={password}
-                        onChange={(event) => setPassword(event.target.value)}
-                        autoComplete={mode === "signup" ? "new-password" : "current-password"}
-                        placeholder={
-                          mode === "signup"
-                            ? "Create a password (8+ chars)"
-                            : "Enter your password"
-                        }
-                        aria-invalid={errors.password || undefined}
-                        aria-describedby="auth-password-error"
-                        className={INPUT_PASSWORD}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowPassword((value) => !value)}
-                        aria-label={showPassword ? "Hide password" : "Show password"}
-                        className="absolute right-2.5 inline-flex items-center justify-center rounded-[4px] p-1 text-slate transition-colors duration-150 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate"
-                      >
-                        {showPassword ? <EyeOffIcon /> : <EyeIcon />}
-                      </button>
-                    </div>
-                  </label>
-                  <span
-                    id="auth-password-error"
-                    role="alert"
-                    className={errors.password ? ERROR : "hidden"}
-                  >
-                    Password must be at least 8 characters.
-                  </span>
-                </div>
-
-                {mode === "signin" && (
-                  <div className="flex items-center justify-between gap-2 pt-1">
-                    <label className="inline-flex cursor-pointer select-none items-center gap-2">
-                      <input
-                        type="checkbox"
-                        checked={remember}
-                        onChange={(event) => setRemember(event.target.checked)}
-                        className="h-4 w-4 rounded-[4px] border border-slate accent-ink focus:ring-2 focus:ring-slate focus:ring-offset-0"
-                      />
-                      <span className="text-[13px] leading-[18px] text-ink">Remember me</span>
-                    </label>
-
-                    <button
-                      type="button"
-                      onClick={openRecovery}
-                      className="rounded-[4px] text-[12px] font-medium text-slate underline underline-offset-4 transition-colors duration-150 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate"
-                    >
-                      Forgot Password?
-                    </button>
-                  </div>
-                )}
-
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className={`${PRIMARY_ACTION} mt-1`}
-                >
-                  {submitting && <Spinner />}
-                  <span>{submitLabel}</span>
-                </button>
-              </form>
-
-              <footer className="mt-6 border-t border-taupe pt-4 text-center">
-                <p className="text-[13px] leading-[18px] text-slate">
-                  <span>
-                    {mode === "signup" ? "Already have an account?" : "New to Metacog?"}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => switchMode(mode === "signup" ? "signin" : "signup")}
-                    className="ml-1 rounded-[4px] text-[12px] font-medium text-slate underline underline-offset-4 transition-colors duration-150 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate"
-                  >
-                    {mode === "signup" ? "Sign in" : "Create your account"}
-                  </button>
-                </p>
-              </footer>
-            </>
-          ) : (
-            <>
-              <form noValidate onSubmit={handleRecovery} className="flex flex-col gap-4">
-                <div className="flex flex-col gap-1.5">
-                  <label className="flex w-full flex-col gap-1.5">
-                    <span className={LABEL}>Account email</span>
-                    <div className="relative flex items-center">
-                      <MailIcon className="pointer-events-none absolute left-3 h-[18px] w-[18px] text-slate" />
-                      <input
-                        type="email"
-                        value={recoveryEmail}
-                        onChange={(event) => setRecoveryEmail(event.target.value)}
-                        autoComplete="email"
-                        inputMode="email"
-                        placeholder="maya.lin@stanford.edu"
-                        aria-invalid={recoveryEmailError || undefined}
-                        aria-describedby="auth-recovery-error"
-                        className={INPUT_ICON}
-                      />
-                    </div>
-                  </label>
-                  <span
-                    id="auth-recovery-error"
-                    role="alert"
-                    className={recoveryEmailError ? ERROR : "hidden"}
-                  >
-                    Enter the email associated with your Metacog account.
-                  </span>
-                </div>
-
-                {recoverySent && (
-                  <div
-                    role="status"
-                    className="rounded-[4px] border border-slate bg-bone p-4 text-ink"
-                  >
-                    <p className="text-[13px] leading-[18px]">
-                      Recovery link dispatched. Check your inbox within 2 minutes.
-                    </p>
-                  </div>
-                )}
-
-                <button type="submit" disabled={recoverySending} className={PRIMARY_ACTION}>
-                  {recoverySending && <Spinner />}
-                  <span>{recoverySending ? "Sending..." : "Send Recovery Link"}</span>
-                </button>
-              </form>
-
-              <footer className="mt-6 border-t border-taupe pt-4 text-center">
-                <button
-                  type="button"
-                  onClick={() => switchMode("signin")}
-                  className="inline-flex items-center gap-1.5 rounded-[4px] text-[12px] font-medium text-slate underline underline-offset-4 transition-colors duration-150 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate"
-                >
-                  <span aria-hidden="true">←</span>
-                  <span>Back to Sign In</span>
-                </button>
-              </footer>
-            </>
-          )}
-        </article>
+        <article className={CARD}>{renderBody()}</article>
       </main>
     </div>
   );
