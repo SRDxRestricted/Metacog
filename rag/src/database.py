@@ -51,20 +51,22 @@ from __future__ import annotations
 
 import os
 from datetime import datetime
+from decimal import Decimal
 from uuid import UUID
 
 from dotenv import load_dotenv
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     CheckConstraint,
     Computed,
-    Boolean,
     DateTime,
     Double,
     ForeignKey,
     Index,
     Integer,
+    Numeric,
     PrimaryKeyConstraint,
     String,
     Text,
@@ -103,8 +105,12 @@ __all__ = [
     "QUESTIONS_TABLE",
     "QUESTION_OPTIONS_TABLE",
     "QUESTION_TYPES",
+    "QUIZ_ATTEMPTS_TABLE",
+    "QUIZ_ATTEMPT_STATUSES",
     "QUIZ_QUESTION_SOURCES_TABLE",
+    "DEFAULT_QUIZ_ATTEMPT_STATUS",
     "QuestionOptionRecord",
+    "QuizAttemptRecord",
     "QuizQuestionSourceRecord",
     "QUIZZES_TABLE",
     "QUIZ_STATUSES",
@@ -206,6 +212,24 @@ QUIZ_STATUSES = ("draft", "active", "archived")
 #: Status a quiz gets when the caller does not name one: existing, but with no
 #: questions to answer yet, so it cannot be mistaken for one ready to take.
 DEFAULT_QUIZ_STATUS = "draft"
+
+#: Table holding one row per run through a quiz.
+QUIZ_ATTEMPTS_TABLE = "quiz_attempts"
+
+#: Attempt states: ``in_progress`` (started, no score yet), ``submitted``
+#: (answers handed in, scoring may still be writing), ``abandoned`` (left and
+#: closed deliberately — an incomplete run kept as a record rather than
+#: deleted). The CHECK constraint on ``quiz_attempts.status`` is built from this
+#: tuple, so adding a state is a migration that changes both together.
+#:
+#: This is deliberately **not** the documents' ``pending/processing/indexed/``
+#: ``failed`` vocabulary: those words describe ingestion work, while an attempt
+#: describes a person sitting a quiz. The three states here are the ones the
+#: application can reach, and the ones a history view needs to tell apart.
+QUIZ_ATTEMPT_STATUSES = ("in_progress", "submitted", "abandoned")
+
+#: Status a new attempt gets: opened, nothing answered yet.
+DEFAULT_QUIZ_ATTEMPT_STATUS = "in_progress"
 
 #: Roles a message may carry. These are the names the application already uses:
 #: ``src/llm_service.py`` sends ``{"role": "system"|"user"}`` and reads the
@@ -441,6 +465,13 @@ class UserRecord(Base):
     quizzes: Mapped[list[QuizRecord]] = relationship(
         "QuizRecord",
         back_populates="creator",
+    )
+
+    # Reverse side of ``QuizAttemptRecord.user``; no column, so no DDL.
+    quiz_attempts: Mapped[list[QuizAttemptRecord]] = relationship(
+        "QuizAttemptRecord",
+        back_populates="user",
+        passive_deletes="all",
     )
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
@@ -1365,6 +1396,16 @@ class QuizRecord(Base):
         cascade="all, delete-orphan",
     )
 
+    # Reverse side of ``QuizAttemptRecord.quiz``; no column, so no DDL. No
+    # cascade on purpose: attempts are assessment history, so the database
+    # refuses to delete a quiz that has been sat (``NO ACTION``) instead of the
+    # ORM quietly deleting the record of someone's mark.
+    attempts: Mapped[list[QuizAttemptRecord]] = relationship(
+        "QuizAttemptRecord",
+        back_populates="quiz",
+        passive_deletes="all",
+    )
+
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return (
             f"<QuizRecord {self.id!s} workspace={self.workspace_id!s} "
@@ -1732,6 +1773,148 @@ class QuizQuestionSourceRecord(Base):
         return (
             f"<QuizQuestionSourceRecord question={self.question_id!s} "
             f"chunk={self.chunk_id}>"
+        )
+
+
+class QuizAttemptRecord(Base):
+    """One run through a quiz by one user, with its score and timestamps.
+
+    The record of somebody sitting an assessment: when they started, when (and
+    whether) they handed it in, and what they scored. The individual answers are
+    ``quiz_attempt_answers`` (the next table); this is the header they hang off,
+    and the row a history list shows.
+
+    Design notes
+    ------------
+    * **A quiz can be attempted many times, by many users.** Both foreign keys
+      are NOT NULL: an attempt belongs to one quiz and one person. ``quiz_id``
+      is what makes "all attempts at this quiz" and a class average possible;
+      ``user_id`` makes "my results" one indexed column. Both are recorded
+      because a retake is a new row, not an overwrite — keeping every run is the
+      point of an assessment table.
+    * **``status`` is constrained** to :data:`QUIZ_ATTEMPT_STATUSES`
+      (``in_progress``, ``submitted``, ``abandoned``), with a CHECK built from
+      that tuple. ``in_progress`` means started with no score yet; ``submitted``
+      means the answers are in, even if scoring is still writing; ``abandoned``
+      is a run closed deliberately without completion — kept as a record rather
+      than deleted. This is not the ingestion vocabulary of
+      ``documents.status``: those words describe pipeline work, these describe a
+      person sitting a quiz.
+    * **Scores are ``NUMERIC(8,2)``, not float.** A mark is an exact decimal
+      that someone reads and can dispute; binary floating point cannot
+      represent 0.10 exactly, so accumulating points in float makes 8.30 become
+      8.299999999999999 and an "equal to full marks" comparison fail for no
+      reason. ``numeric(8,2)`` stores two decimal places exactly and allows up
+      to 999 999.99 — far beyond any quiz total, while still bounded so a stray
+      huge value is rejected rather than silently stored.
+    * **``score`` and ``max_score`` are nullable.** ``max_score`` is the sum of
+      the quiz's ``questions.points``, which is known as soon as the questions
+      are; ``score`` stays NULL until the attempt is submitted or evaluated, so
+      "not scored yet" has an honest representation instead of 0, which would
+      read as "scored zero". Both are checked non-negative, and ``score`` may
+      not exceed ``max_score`` when both are present — a mark above full marks
+      is a bug, not a result.
+    * **``started_at`` / ``submitted_at`` are the timing.** ``started_at`` is
+      NOT NULL with a ``CURRENT_TIMESTAMP`` default, so a run always knows when
+      it began. ``submitted_at`` is nullable precisely because an attempt may
+      still be in progress; a CHECK keeps it from being earlier than
+      ``started_at``. No ``updated_at``: the two timestamps that matter are the
+      ones users are shown.
+    * **Both foreign keys are ``NO ACTION``, so assessment history is never
+      lost by accident.** Deleting a quiz or a user that still has attempts is
+      refused; clearing them is a deliberate two-step. A cascade here would let
+      removing a quiz silently erase somebody's marks, and removing an account
+      destroy every result it ever earned — the opposite of what an assessment
+      record is for. (``users.id`` itself still cascades from ``auth.users``,
+      so an auth user with attempts is refused too.)
+    * **Both foreign keys are indexed.** PostgreSQL does not index foreign
+      keys; the two queries that matter are "attempts on this quiz" (average,
+      leaderboard, delete check) and "this user's attempts" (their history).
+    """
+
+    __tablename__ = QUIZ_ATTEMPTS_TABLE
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ("
+            + ", ".join(repr(status) for status in QUIZ_ATTEMPT_STATUSES)
+            + ")",
+            name="ck_quiz_attempts_status_valid",
+        ),
+        CheckConstraint(
+            "score IS NULL OR score >= 0", name="ck_quiz_attempts_score_non_negative"
+        ),
+        CheckConstraint(
+            "max_score IS NULL OR max_score >= 0",
+            name="ck_quiz_attempts_max_score_non_negative",
+        ),
+        CheckConstraint(
+            "score IS NULL OR max_score IS NULL OR score <= max_score",
+            name="ck_quiz_attempts_score_within_max",
+        ),
+        CheckConstraint(
+            "submitted_at IS NULL OR submitted_at >= started_at",
+            name="ck_quiz_attempts_submitted_not_before_start",
+        ),
+        Index("ix_quiz_attempts_quiz_id", "quiz_id"),
+        Index("ix_quiz_attempts_user_id", "user_id"),
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        primary_key=True,
+        server_default=text("gen_random_uuid()"),
+    )
+    quiz_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey(
+            "quizzes.id",
+            name="fk_quiz_attempts_quiz_id_quizzes",
+            ondelete="NO ACTION",
+        ),
+        nullable=False,
+    )
+    user_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey(
+            "users.id",
+            name="fk_quiz_attempts_user_id_users",
+            ondelete="NO ACTION",
+        ),
+        nullable=False,
+    )
+    #: One of :data:`QUIZ_ATTEMPT_STATUSES`.
+    status: Mapped[str] = mapped_column(
+        String(50),
+        nullable=False,
+        server_default=text(f"'{DEFAULT_QUIZ_ATTEMPT_STATUS}'"),
+    )
+    #: Points earned; NULL until the attempt is submitted or evaluated.
+    score: Mapped[Decimal | None] = mapped_column(Numeric(8, 2), nullable=True)
+    #: Points the quiz is worth; NULL while it is unknown.
+    max_score: Mapped[Decimal | None] = mapped_column(Numeric(8, 2), nullable=True)
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=text("CURRENT_TIMESTAMP"),
+        nullable=False,
+    )
+    #: NULL while the attempt is still in progress.
+    submitted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    quiz: Mapped[QuizRecord] = relationship(
+        "QuizRecord",
+        back_populates="attempts",
+    )
+    user: Mapped[UserRecord] = relationship(
+        "UserRecord",
+        back_populates="quiz_attempts",
+    )
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return (
+            f"<QuizAttemptRecord {self.id!s} quiz={self.quiz_id!s} "
+            f"user={self.user_id!s} status={self.status!r} score={self.score}>"
         )
 
 
