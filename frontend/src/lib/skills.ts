@@ -234,6 +234,84 @@ export function appendSession(topic: Topic, kind: SessionKind, score: number): T
   };
 }
 
+export type InterviewScore = { focus: string; score: number };
+
+function normaliseLabel(value: string) {
+  return value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+}
+
+/** Labels that name no area, so the interview's subject stands in for them. */
+const GENERIC_FOCUS = /^(open|interview|resume|résumé|general)$/i;
+
+/**
+ * Interview results feed the same store this page reads. Each focus is averaged
+ * across the questions asked about it, matched to a topic by name, and recorded
+ * as one interview session; a focus with no topic yet becomes one.
+ */
+export function recordInterview(
+  topics: Topic[],
+  scores: InterviewScore[],
+  subject: string | null = null,
+): { topics: Topic[]; recorded: { name: string; score: number }[] } {
+  const groups = new Map<string, { label: string; total: number; count: number }>();
+
+  scores.forEach((row) => {
+    const raw = row.focus.trim();
+    const label = !raw || GENERIC_FOCUS.test(raw) ? (subject ?? "Interview practice") : raw;
+    const key = normaliseLabel(label);
+
+    if (!key) {
+      return;
+    }
+
+    const group = groups.get(key) ?? { label, total: 0, count: 0 };
+    group.total += row.score;
+    group.count += 1;
+    groups.set(key, group);
+  });
+
+  let next = [...topics];
+  const recorded: { name: string; score: number }[] = [];
+  const today = new Date().toISOString().slice(0, 10);
+
+  groups.forEach((group, key) => {
+    const value = Math.max(0, Math.min(100, Math.round(group.total / group.count)));
+    const found = next.findIndex((topic) => normaliseLabel(topic.name) === key);
+
+    if (found >= 0) {
+      const topic = next[found]!;
+      next = [
+        ...next.slice(0, found),
+        appendSession(topic, "interview", value),
+        ...next.slice(found + 1),
+      ];
+      recorded.push({ name: topic.name, score: value });
+      return;
+    }
+
+    const id = `${key.replace(/\s+/g, "-")}-${Math.random().toString(36).slice(2, 6)}`;
+    const code = subject
+      ? `${subject.replace(/[^A-Za-z]/g, "").slice(0, 4).toUpperCase()} 100`
+      : "INT 100";
+
+    next = [
+      ...next,
+      {
+        id,
+        name: group.label,
+        subject: subject ?? "Interview",
+        code,
+        weight: 2,
+        target: 75,
+        sessions: [{ id: `${id}-s1`, kind: "interview", score: value, date: today }],
+      },
+    ];
+    recorded.push({ name: group.label, score: value });
+  });
+
+  return { topics: next, recorded };
+}
+
 /* ------------------------------------------------------------------ */
 /* Analysis                                                            */
 /* ------------------------------------------------------------------ */

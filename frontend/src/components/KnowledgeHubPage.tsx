@@ -1,9 +1,13 @@
-import { useState } from "react";
-import type { FormEvent } from "react";
+import { useId, useState } from "react";
+import type { ChangeEvent, FormEvent } from "react";
 import {
+  addNote,
+  countWords,
   createWorkspace,
+  estimatePages,
   hubGreeting,
   hubReply,
+  readNote,
   useChat,
   useWorkspaces,
 } from "../lib/workspaces";
@@ -17,6 +21,18 @@ export function KnowledgeHubPage() {
   const [title, setTitle] = useState("");
   const [code, setCode] = useState("");
   const [summary, setSummary] = useState("");
+  const [uploading, setUploading] = useState(false);
+  const [noteTarget, setNoteTarget] = useState("");
+  const [noteSource, setNoteSource] = useState("");
+  const [noteText, setNoteText] = useState("");
+  const [noteError, setNoteError] = useState<string | null>(null);
+  const [noteSaved, setNoteSaved] = useState<{
+    id: string;
+    source: string;
+    title: string;
+    pages: number;
+  } | null>(null);
+  const noteInputId = useId();
 
   const documents = workspaces.reduce((total, workspace) => total + workspace.documents, 0);
   const pages = workspaces.reduce((total, workspace) => total + workspace.pages, 0);
@@ -31,13 +47,74 @@ export function KnowledgeHubPage() {
     "Where do my sources disagree?",
   ];
 
-  const openForm = () => setAdding(true);
+  const noteWords = countWords(noteText);
+  const notePages = estimatePages(noteWords);
+
+  const openForm = () => {
+    setUploading(false);
+    setAdding(true);
+  };
 
   const closeForm = () => {
     setAdding(false);
     setTitle("");
     setCode("");
     setSummary("");
+  };
+
+  const openUpload = () => {
+    setAdding(false);
+    setNoteError(null);
+    setNoteTarget((current) => current || workspaces[0]?.id || "");
+    setUploading(true);
+  };
+
+  const closeUpload = () => {
+    setUploading(false);
+    setNoteSource("");
+    setNoteText("");
+    setNoteError(null);
+  };
+
+  const onNoteFile = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+
+    if (!file) {
+      return;
+    }
+
+    setNoteError(null);
+
+    try {
+      const draft = await readNote(file);
+      setNoteSource(draft.source);
+      setNoteText(draft.text);
+    } catch (error) {
+      setNoteError(error instanceof Error ? error.message : "That note could not be read.");
+    }
+  };
+
+  const submitNote = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+
+    const target = workspaces.find((workspace) => workspace.id === noteTarget);
+    const text = noteText.trim();
+
+    if (!target || !text) {
+      return;
+    }
+
+    const source = noteSource.trim() || "pasted note";
+    const pages = estimatePages(countWords(text));
+
+    setWorkspaces((current) =>
+      current.map((workspace) =>
+        workspace.id === target.id ? addNote(workspace, { source, words: countWords(text) }) : workspace,
+      ),
+    );
+    setNoteSaved({ id: target.id, source, title: target.title, pages });
+    closeUpload();
   };
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
@@ -109,18 +186,144 @@ export function KnowledgeHubPage() {
               <p className="font-mono text-[10px] uppercase tracking-[0.3em] text-sand">
                 Workspaces
               </p>
-              <button
-                type="button"
-                onClick={openForm}
-                aria-expanded={adding}
-                className="group flex items-center gap-2 border border-sand/40 px-4 py-2.5 font-mono text-[10px] uppercase tracking-[0.24em] text-cream transition-colors duration-300 hover:border-cream/70 hover:bg-cream/10"
-              >
-                <span aria-hidden="true" className="text-sm leading-none">
-                  +
-                </span>
-                New subject
-              </button>
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  onClick={openUpload}
+                  aria-expanded={uploading}
+                  disabled={workspaces.length === 0}
+                  title={workspaces.length === 0 ? "Add a subject first" : undefined}
+                  className="group flex items-center gap-2 border border-sand/40 px-4 py-2.5 font-mono text-[10px] uppercase tracking-[0.24em] text-cream transition-colors duration-300 hover:border-cream/70 hover:bg-cream/10 disabled:cursor-not-allowed disabled:border-sand/20 disabled:text-taupe"
+                >
+                  <span aria-hidden="true" className="text-sm leading-none">
+                    ↑
+                  </span>
+                  Upload notes
+                </button>
+
+                <button
+                  type="button"
+                  onClick={openForm}
+                  aria-expanded={adding}
+                  className="group flex items-center gap-2 border border-sand/40 px-4 py-2.5 font-mono text-[10px] uppercase tracking-[0.24em] text-cream transition-colors duration-300 hover:border-cream/70 hover:bg-cream/10"
+                >
+                  <span aria-hidden="true" className="text-sm leading-none">
+                    +
+                  </span>
+                  New subject
+                </button>
+              </div>
             </div>
+
+            {noteSaved ? (
+              <p className="mt-4 border-l border-sand/50 pl-4 font-mono text-[10px] uppercase tracking-[0.22em] text-taupe">
+                Added {noteSaved.source} to {noteSaved.title} · {noteSaved.pages}{" "}
+                {noteSaved.pages === 1 ? "page" : "pages"}.{" "}
+                <a
+                  href={`#/knowledge/${noteSaved.id}`}
+                  className="text-cream underline decoration-sand/50 underline-offset-4 transition-colors duration-300 hover:decoration-cream"
+                >
+                  Open workspace →
+                </a>
+              </p>
+            ) : null}
+
+            {uploading ? (
+              <form
+                onSubmit={submitNote}
+                className="mt-5 border border-sand/40 bg-espresso/60 p-5"
+              >
+                <p className="font-mono text-[10px] uppercase tracking-[0.28em] text-sand">
+                  Upload notes
+                </p>
+
+                <p className="mt-3 max-w-[58ch] text-[13px] leading-relaxed text-taupe">
+                  Notes go into one subject and are counted with its documents. Text files only:
+                  a .txt or .md note is read here, and anything else has to be pasted in.
+                </p>
+
+                <label className="mt-4 flex flex-col gap-2">
+                  <span className="font-mono text-[9px] uppercase tracking-[0.24em] text-taupe">
+                    Subject
+                  </span>
+                  <select
+                    value={noteTarget}
+                    onChange={(event) => setNoteTarget(event.target.value)}
+                    className={FIELD_CLASS}
+                  >
+                    {workspaces.map((workspace) => (
+                      <option key={workspace.id} value={workspace.id}>
+                        {workspace.code} — {workspace.title}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <div className="mt-3 flex flex-wrap items-center gap-4">
+                  <label
+                    htmlFor={noteInputId}
+                    className="cursor-pointer border border-dashed border-sand/40 px-4 py-2.5 font-mono text-[10px] uppercase tracking-[0.24em] text-cream transition-colors duration-300 hover:border-cream/70 hover:bg-cream/10"
+                  >
+                    Choose a note
+                  </label>
+                  <input
+                    id={noteInputId}
+                    type="file"
+                    accept=".txt,.md,.markdown,text/plain,text/markdown"
+                    onChange={(event) => void onNoteFile(event)}
+                    className="sr-only"
+                  />
+                  <span className="min-w-0 truncate font-mono text-[9px] uppercase tracking-[0.2em] text-taupe">
+                    {noteSource || "no file chosen — paste below"}
+                  </span>
+                </div>
+
+                <label className="mt-3 flex flex-col gap-2">
+                  <span className="font-mono text-[9px] uppercase tracking-[0.24em] text-taupe">
+                    The note
+                  </span>
+                  <textarea
+                    value={noteText}
+                    onChange={(event) => {
+                      setNoteText(event.target.value);
+                      setNoteSource("");
+                    }}
+                    rows={6}
+                    placeholder="Paste the notes you want this subject to answer from…"
+                    className={`${FIELD_CLASS} resize-y leading-relaxed`}
+                  />
+                </label>
+
+                {noteError ? (
+                  <p className="mt-3 font-mono text-[10px] uppercase tracking-[0.2em] text-cream">
+                    {noteError}
+                  </p>
+                ) : null}
+
+                <div className="mt-5 flex flex-wrap items-center gap-x-6 gap-y-3">
+                  <button
+                    type="submit"
+                    disabled={!noteText.trim() || !noteTarget}
+                    className="bg-cream px-5 py-3 font-mono text-[10px] uppercase tracking-[0.26em] text-ink transition-colors duration-300 hover:bg-linen disabled:cursor-not-allowed disabled:bg-cream/40"
+                  >
+                    Add to subject
+                  </button>
+
+                  <span className="font-mono text-[9px] uppercase tracking-[0.22em] text-taupe">
+                    {noteWords} {noteWords === 1 ? "word" : "words"} · about {notePages}{" "}
+                    {notePages === 1 ? "page" : "pages"}
+                  </span>
+
+                  <button
+                    type="button"
+                    onClick={closeUpload}
+                    className="font-mono text-[10px] uppercase tracking-[0.24em] text-taupe transition-colors duration-300 hover:text-bone"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            ) : null}
 
             {adding ? (
               <form onSubmit={submit} className="mt-5 border border-sand/40 bg-espresso/60 p-5">

@@ -25,6 +25,7 @@ import { AnswerRecorder, recordingSupported } from "../lib/recorder";
 import { requestTranscription } from "../lib/transcribe";
 import { requestFollowup } from "../lib/followup";
 import { requestReport, type InterviewReport } from "../lib/report";
+import { recordInterview, useSkillTopics } from "../lib/skills";
 import {
   readVoiceName,
   readVoicePreference,
@@ -112,6 +113,9 @@ export function InterviewStudioPage() {
   const [reporting, setReporting] = useState(false);
   const [reportFailed, setReportFailed] = useState(false);
   const [apiDown, setApiDown] = useState(false);
+  const [skillTopics, setSkillTopics] = useSkillTopics();
+  const [saved, setSaved] = useState<{ name: string; score: number }[]>([]);
+  const savedReport = useRef<InterviewReport | null>(null);
 
   // Asked once, so the scope screen can say the API is not running before a
   // whole answer is recorded into a request that cannot be answered.
@@ -228,6 +232,7 @@ export function InterviewStudioPage() {
     setFeedback({});
     setReport(null);
     setReportFailed(false);
+    setSaved([]);
     setBuilding(false);
     window.scrollTo(0, 0);
   };
@@ -270,6 +275,15 @@ export function InterviewStudioPage() {
     }
 
     setReport(result);
+
+    // The same reading is only recorded once, so a retry cannot double-count.
+    if (savedReport.current !== result) {
+      savedReport.current = result;
+      const outcome = recordInterview(skillTopics, result.questions, focus?.subject ?? null);
+      setSkillTopics(outcome.topics);
+      setSaved(outcome.recorded);
+    }
+
     window.scrollTo(0, 0);
   };
 
@@ -278,6 +292,7 @@ export function InterviewStudioPage() {
     setFeedback({});
     setReport(null);
     setReportFailed(false);
+    setSaved([]);
     window.scrollTo(0, 0);
   };
 
@@ -303,6 +318,7 @@ export function InterviewStudioPage() {
     setFeedback({});
     setReport(null);
     setReportFailed(false);
+    setSaved([]);
     window.scrollTo(0, 0);
   };
 
@@ -319,6 +335,7 @@ export function InterviewStudioPage() {
               answers={answers}
               feedback={feedback}
               report={report}
+              saved={saved}
               failed={reportFailed}
               loading={reporting}
               onRetry={() => void finish()}
@@ -1514,6 +1531,7 @@ type InterviewResultProps = {
   answers: Record<string, AnswerEntry>;
   feedback: Record<string, Evaluation>;
   report: InterviewReport | null;
+  saved: { name: string; score: number }[];
   failed: boolean;
   loading: boolean;
   onRetry: () => void;
@@ -1527,6 +1545,7 @@ function InterviewResult({
   answers,
   feedback,
   report,
+  saved,
   failed,
   loading,
   onRetry,
@@ -1580,6 +1599,19 @@ function InterviewResult({
           {report.summary ? (
             <p className="mt-4 max-w-[62ch] text-[13.5px] leading-relaxed text-taupe">
               {report.summary}
+            </p>
+          ) : null}
+
+          {saved.length > 0 ? (
+            <p className="mt-4 border-l border-sand/40 pl-4 text-[12.5px] leading-relaxed text-taupe">
+              <span className="text-cream">Saved to skills.</span>{" "}
+              {saved.map((entry) => `${entry.name} ${entry.score}`).join(" · ")}.{" "}
+              <a
+                href="#/skills"
+                className="text-cream underline underline-offset-4 transition-colors duration-300 hover:text-bone"
+              >
+                Open skill intelligence →
+              </a>
             </p>
           ) : null}
 

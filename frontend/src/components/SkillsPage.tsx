@@ -469,7 +469,8 @@ export function SkillsPage() {
               </ol>
 
               <p className="mt-6 border-t border-sand/20 pt-4 text-[11.5px] leading-relaxed text-taupe">
-                Ranked by weakness, time since practice and weight.
+                Ranked by weakness, time since practice and weight. Interview
+                studio results land here on their own.
               </p>
             </div>
           </div>

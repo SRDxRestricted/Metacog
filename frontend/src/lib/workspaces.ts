@@ -138,6 +138,53 @@ export function createWorkspace(input: { title: string; code: string; summary: s
   };
 }
 
+/** The note files the browser itself can read: anything else is not parsed here. */
+const NOTE_FILE = /\.(txt|md|markdown)$/i;
+
+/** Words per page used to estimate a note's length; a real index measures the pages. */
+const WORDS_PER_PAGE = 500;
+
+export type NoteDraft = { source: string; text: string };
+
+/** How many words a note holds, counted the same way the estimate is. */
+export function countWords(text: string) {
+  return text.trim().split(/\s+/).filter(Boolean).length;
+}
+
+/** Pages a note of this length is worth, never zero for a note that has words. */
+export function estimatePages(words: number) {
+  return words === 0 ? 0 : Math.max(1, Math.ceil(words / WORDS_PER_PAGE));
+}
+
+/**
+ * A pasted or uploaded note as text.
+ *
+ * Only `.txt` and `.md` are read: PDF and Word pages are not parsed in the
+ * browser, so a note is never a guess at what a binary file might say.
+ */
+export async function readNote(file: File): Promise<NoteDraft> {
+  if (!NOTE_FILE.test(file.name)) {
+    throw new Error("Only .txt and .md notes can be read here. Paste the text instead.");
+  }
+
+  if (file.size > 1_000_000) {
+    throw new Error("That note is larger than 1 MB. Upload it in smaller parts.");
+  }
+
+  return { source: file.name, text: await file.text() };
+}
+
+/** One workspace with a note added to its index: one more document, its pages counted. */
+export function addNote(workspace: Workspace, note: { source: string; words: number }): Workspace {
+  return {
+    ...workspace,
+    documents: workspace.documents + 1,
+    pages: workspace.pages + estimatePages(note.words),
+    opened: "Just now",
+    source: note.source,
+  };
+}
+
 export function hubGreeting(workspaces: Workspace[]): ChatMessage {
   const documents = workspaces.reduce((total, workspace) => total + workspace.documents, 0);
 
