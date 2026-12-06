@@ -46,7 +46,6 @@ from __future__ import annotations
 
 import json
 import os
-from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -57,6 +56,8 @@ from rag.src.llm_service import (
     LLMService,
     get_default_service,
 )
+
+from .resume import MAX_ITEMS, ResumeItem, Section
 
 __all__ = [
     "API_KEY_VARIABLES",
@@ -72,6 +73,7 @@ __all__ = [
     "QuestionGenerationError",
     "ResumeItem",
     "ResumeScope",
+    "Section",
     "build_prompts",
     "generate_questions",
     "is_configured",
@@ -107,21 +109,32 @@ Rules:
 2. Write exactly {count} questions, ordered as the interview will run them.
 3. Use only the MATERIAL supplied. Never invent a role, a subject, an employer,
    a project or a résumé line that is not listed there.
-4. Each question must be answerable out loud in one to three minutes and must
-   probe a decision, a trade-off, a failure or a judgement — never a definition,
-   a list, a quiz or a hypothetical puzzle.
-5. Where the material gives a résumé line and a subject, connect the two in the
+4. The résumé lines are grouped by section — experience, projects, education,
+   coursework, skills — and most carry a detail. Ask about the specific entry,
+   named as it is written there: the project, the employer with its role, the
+   course. A question about "your experience" or "your work" in general could
+   have been asked without the résumé, so it is wrong.
+5. When the material lists experience or projects, at least half of the
+   questions must be about those named entries, and each one must turn on the
+   detail of that entry — the trade-off, the number, the failure — never a
+   definition, a list or a quiz.
+6. Where the material gives a résumé line and a subject, connect the two in the
    question instead of asking about either one alone.
-6. "focus" names what the question probes (the résumé line, the subject or the
-   theme) in at most six words.
-7. Ask each question as one sentence, in the second person, the way an
-   interviewer says it across a table: no numbering, no preamble, no "candidate"
-   and no "you should"."""
+7. Each question must be answerable out loud in one to three minutes and must
+   probe a decision, a trade-off, a failure or a judgement.
+8. Do not open with "tell me about yourself" or "walk me through your résumé"
+   while the material names entries: start where the detail is thickest.
+9. "focus" names what the question probes (the résumé line, the subject or the
+   theme) in at most six words, quoting the entry's name as written.
+10. Ask each question as one sentence, in the second person, the way an
+    interviewer says it across a table: no numbering, no preamble, no
+    "candidate" and no "you should"."""
 
 #: The line that separates the material from the instruction.
 USER_INSTRUCTIONS = (
     "Write the questions from the MATERIAL only, ordered as the interview will "
-    "run them. A topic that is not listed there is not in scope."
+    "run them. Name the résumé entries you ask about, and probe what their "
+    "detail describes. A topic that is not listed there is not in scope."
 )
 
 
@@ -134,18 +147,16 @@ class QuestionGenerationError(RuntimeError):
     """
 
 
-class ResumeItem(BaseModel):
-    """One résumé line: a subject the candidate studied or a skill they claim."""
-
-    label: str = Field(min_length=2, max_length=120)
-    kind: Literal["subject", "skill"] = "subject"
-
-
 class ResumeScope(BaseModel):
-    """The résumé lines the candidate chose to be asked about."""
+    """The résumé lines the candidate chose to be asked about.
+
+    Each item carries the section it was read under and, for an experience or
+    project entry, the bullets beneath it — ``app/resume.py`` fills both, so a
+    question can name the project and probe what was actually done there.
+    """
 
     source: str = Field(default="résumé", max_length=200)
-    items: list[ResumeItem] = Field(min_length=1, max_length=20)
+    items: list[ResumeItem] = Field(min_length=1, max_length=MAX_ITEMS)
 
 
 class InterviewFocus(BaseModel):
@@ -199,14 +210,20 @@ class InterviewQuestionsResponse(BaseModel):
 
 
 def _material(focus: InterviewFocus) -> str:
-    """The MATERIAL block: only the parts that were supplied, labelled."""
+    """The MATERIAL block: only the parts that were supplied, labelled.
+
+    A résumé line is written with its section and its detail, because that is
+    what lets a question say "on SmartMirror, where you cut latency" instead of
+    asking about projects in general.
+    """
     lines: list[str] = []
 
     if focus.resume is not None:
         lines.append(f"Résumé: {focus.resume.source}")
-        lines.extend(
-            f"  - {item.label} ({item.kind})" for item in focus.resume.items
-        )
+
+        for item in focus.resume.items:
+            detail = f" — {item.detail}" if item.detail else ""
+            lines.append(f"  - [{item.section}] {item.label}{detail}")
     else:
         lines.append("Résumé: not supplied")
 

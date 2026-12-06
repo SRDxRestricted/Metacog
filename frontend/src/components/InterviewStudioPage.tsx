@@ -1,6 +1,7 @@
 import { motion, useReducedMotion } from "framer-motion";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { ChangeEvent, DragEvent } from "react";
+import { API_URL, apiReachable } from "../lib/api";
 import { requestEvaluation, type Evaluation } from "../lib/evaluation";
 import {
   buildQuestions,
@@ -22,6 +23,7 @@ import {
 } from "../lib/listening";
 import { AnswerRecorder, recordingSupported } from "../lib/recorder";
 import { requestTranscription } from "../lib/transcribe";
+import { requestFollowup } from "../lib/followup";
 import { requestReport, type InterviewReport } from "../lib/report";
 import {
   readVoiceName,
@@ -42,6 +44,18 @@ type AnswerEntry = {
 };
 
 const COUNTS = [3, 4, 6, 8];
+
+/**
+ * What to say when the API is not running.
+ *
+ * Transcription, feedback and the follow-up are all API calls, so an API that
+ * was never started makes all three fail at once and looks like three bugs.
+ * It is one, and this names it: the command, and where to run it from.
+ */
+const API_DOWN =
+  `The interview API is not answering at ${API_URL}. Start it from the ` +
+  "repository root — .venv/Scripts/python -m uvicorn app.main:app --port 8000 — " +
+  "then try again.";
 
 const MIC_MESSAGES: Record<MicProblem, string> = {
   unsupported: "This browser cannot record audio. Type your answer instead.",
@@ -97,6 +111,23 @@ export function InterviewStudioPage() {
   const [report, setReport] = useState<InterviewReport | null>(null);
   const [reporting, setReporting] = useState(false);
   const [reportFailed, setReportFailed] = useState(false);
+  const [apiDown, setApiDown] = useState(false);
+
+  // Asked once, so the scope screen can say the API is not running before a
+  // whole answer is recorded into a request that cannot be answered.
+  useEffect(() => {
+    let current = true;
+
+    void apiReachable().then((reachable) => {
+      if (current) {
+        setApiDown(!reachable);
+      }
+    });
+
+    return () => {
+      current = false;
+    };
+  }, []);
 
   const load = useCallback(async (file: File) => {
     if (file.size > 10 * 1024 * 1024) {
@@ -112,8 +143,12 @@ export function InterviewStudioPage() {
       setReading(result);
       setChosen(result.items.map((item) => item.id));
       setScope("whole");
-    } catch {
-      setError("That file could not be read. Try a .txt, .md or PDF copy of your résumé.");
+    } catch (failure) {
+      setError(
+        failure instanceof Error && failure.message
+          ? failure.message
+          : "That file could not be read. Try a PDF, .docx or .txt copy of your résumé.",
+      );
     } finally {
       setReadingFile(false);
     }
@@ -246,6 +281,21 @@ export function InterviewStudioPage() {
     window.scrollTo(0, 0);
   };
 
+  /**
+   * A follow-up belongs right after the answer that earned it, so the loop
+   * reads the way an interview does: the probe comes before moving on.
+   */
+  const addFollowup = (question: InterviewQuestion, afterId: string) => {
+    setQuestions((current) => {
+      const at = current.findIndex((row) => row.id === afterId);
+      const next = [...current];
+
+      next.splice(at < 0 ? current.length : at + 1, 0, question);
+
+      return next;
+    });
+  };
+
   const changeScope = () => {
     setFocus(null);
     setQuestions([]);
@@ -289,6 +339,7 @@ export function InterviewStudioPage() {
               onFeedback={(id, evaluation) =>
                 setFeedback((current) => ({ ...current, [id]: evaluation }))
               }
+              onFollowup={addFollowup}
               onEnd={() => void finish()}
             />
           </Shell>
@@ -334,6 +385,15 @@ export function InterviewStudioPage() {
             </section>
 
             <Shell className="grid gap-10 py-12 lg:grid-cols-12 lg:gap-12 lg:py-14">
+              {apiDown ? (
+                <p
+                  role="alert"
+                  className="border border-sand/40 bg-espresso/60 px-4 py-3 text-[12px] leading-relaxed text-cream lg:col-span-12"
+                >
+                  {API_DOWN}
+                </p>
+              ) : null}
+
               <div className="lg:col-span-7">
                 <p className="font-mono text-[10px] uppercase tracking-[0.28em] text-sand">
                   Build the loop from
@@ -406,7 +466,7 @@ export function InterviewStudioPage() {
 
                         <div className="mt-5">
                           <p className="flex flex-wrap items-baseline gap-3 font-mono text-[9px] uppercase tracking-[0.28em] text-sand">
-                            Subjects &amp; skills
+                            Entries, subjects &amp; skills
                             <span className="normal-case tracking-normal text-taupe">
                               {scope === "whole"
                                 ? `${reading.items.length} included`
@@ -423,6 +483,7 @@ export function InterviewStudioPage() {
                                   <button
                                     type="button"
                                     aria-pressed={on}
+                                    title={item.detail ?? undefined}
                                     disabled={scope === "whole"}
                                     onClick={() =>
                                       setChosen((current) =>
@@ -659,6 +720,7 @@ type LiveInterviewProps = {
   feedback: Record<string, Evaluation>;
   onAnswer: (id: string, entry: AnswerEntry) => void;
   onFeedback: (id: string, evaluation: Evaluation) => void;
+  onFollowup: (question: InterviewQuestion, afterId: string) => void;
   onEnd: () => void;
 };
 
@@ -669,6 +731,7 @@ function LiveInterview({
   feedback,
   onAnswer,
   onFeedback,
+  onFollowup,
   onEnd,
 }: LiveInterviewProps) {
   const reduce = useReducedMotion();
@@ -690,6 +753,10 @@ function LiveInterview({
   const [typing, setTyping] = useState(false);
   const [grading, setGrading] = useState(false);
   const [gradingFailed, setGradingFailed] = useState(false);
+  const [probing, setProbing] = useState(false);
+  // One follow-up per answer: kept above the question reset, so the same
+  // answer is never probed twice as the loop moves back and forth.
+  const [probed, setProbed] = useState<Record<string, true>>({});
   const [voiceName, setVoiceName] = useState(() => readVoiceName() ?? "");
   const [voiceList, setVoiceList] = useState<VoiceChoice[]>([]);
   const recorder = useRef<AnswerRecorder | null>(null);
@@ -915,8 +982,12 @@ function LiveInterview({
     setStatus("idle");
 
     if (!heard) {
+      // A recording that came back empty and an API that is not running look
+      // the same from here, so the API is asked which one it was.
       setNotice(
-        "The recording could not be transcribed. Type the answer instead.",
+        (await apiReachable())
+          ? "The recording could not be transcribed. Type the answer instead."
+          : API_DOWN,
       );
       return;
     }
@@ -961,10 +1032,76 @@ function LiveInterview({
 
     if (!result) {
       setGradingFailed(true);
+
+      if (!(await apiReachable())) {
+        setNotice(API_DOWN);
+      }
+
       return;
     }
 
     onFeedback(questionId, result);
+  };
+
+  /**
+   * Ask the one follow-up this answer deserves, and step into it.
+   *
+   * The follow-up is inserted right after this question, so answering it is
+   * the next thing that happens. "Next question" still moves on when the API
+   * has nothing to probe, so a follow-up never blocks the loop.
+   */
+  const askFollowup = async () => {
+    if (!entry || probing || entry.stats.empty || probed[question.id]) {
+      return;
+    }
+
+    const questionId = question.id;
+    const asked = questions
+      .filter((row) => row.followup)
+      .map((row) => row.text);
+
+    setProbing(true);
+    setNotice("");
+
+    const result = await requestFollowup({
+      question: question.text,
+      focus: question.focus,
+      answer: entry.text,
+      stats: entry.stats,
+      role: focus.role,
+      subject: focus.subject,
+      asked,
+    });
+
+    setProbing(false);
+
+    if (result.status === "failed") {
+      setNotice(
+        (await apiReachable())
+          ? "The follow-up is unavailable right now."
+          : API_DOWN,
+      );
+      return;
+    }
+
+    if (result.status === "none") {
+      setNotice("That answer leaves nothing worth probing.");
+      return;
+    }
+
+    setProbed((current) => ({ ...current, [questionId]: true }));
+    onFollowup(
+      {
+        id: `follow-${questionId}-${Date.now().toString(36)}`,
+        focus: `Follow-up · ${result.followup.kind}`,
+        text: result.followup.text,
+        followup: true,
+      },
+      questionId,
+    );
+
+    // The follow-up is the next question, so the loop steps into it.
+    setIndex((value) => value + 1);
   };
 
   const captureLabel =
@@ -1121,6 +1258,12 @@ function LiveInterview({
           {question.focus}
         </p>
 
+        {question.followup ? (
+          <p className="mt-2 max-w-[42ch] text-center text-[11.5px] leading-relaxed text-taupe">
+            A follow-up on the answer you just gave.
+          </p>
+        ) : null}
+
         {spoken ? (
           <button
             type="button"
@@ -1249,6 +1392,17 @@ function LiveInterview({
               className="mt-3 border border-sand/40 px-3 py-2 font-mono text-[8px] uppercase tracking-[0.22em] text-cream transition-colors duration-300 hover:border-cream/70 hover:bg-cream/10 disabled:cursor-not-allowed disabled:border-sand/20 disabled:text-slate"
             >
               {grading ? "Reading your answer…" : "Get feedback"}
+            </button>
+          ) : null}
+
+          {entry && !listening && !entry.stats.empty && !probed[question.id] ? (
+            <button
+              type="button"
+              onClick={() => void askFollowup()}
+              disabled={probing}
+              className="mt-3 border border-sand/40 px-3 py-2 font-mono text-[8px] uppercase tracking-[0.22em] text-cream transition-colors duration-300 hover:border-cream/70 hover:bg-cream/10 disabled:cursor-not-allowed disabled:border-sand/20 disabled:text-slate"
+            >
+              {probing ? "Reading your answer…" : "Ask a follow-up"}
             </button>
           ) : null}
 

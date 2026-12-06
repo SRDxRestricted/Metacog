@@ -104,8 +104,10 @@ format stay in one place. Run it from the repository root:
 | Endpoint | Purpose |
 | --- | --- |
 | `GET /health` | `{"status":"ok","llm_configured":bool}` |
+| `POST /interview/resume` | the file itself (`?filename=cv.pdf`) → the résumé's lines, by section |
 | `POST /interview/questions` | `{resume, role, subject, minutes}` → the interview's questions |
 | `POST /interview/evaluate` | `{question, focus, answer, stats}` → the reading of one answer |
+| `POST /interview/followup` | `{question, focus, answer, stats, asked[]}` → the one follow-up that answer earns |
 | `POST /interview/report` | `{answers[], role, subject}` → the whole interview, read at the end |
 | `POST /interview/transcribe` | the recording itself → `{text, pauses, longest_pause, duration}` |
 
@@ -114,6 +116,18 @@ first: one that does not occur in the answer is removed and listed in
 `unverified_evidence`, so a reading can only quote what was actually said. The
 verdict (`strong` / `solid` / `developing`) is derived from the score in
 `rag`-independent code, never generated.
+
+The follow-up is the adaptive half of the loop. `/interview/followup` reads one
+answer for a **mistake** (something wrong), a **flaw** (unsupported,
+contradictory or dodged) or a **hesitation** (hedging, or the pauses and
+fillers the recorder measured), and returns **one** question that names the
+claim it is about. It returns `{"followup": null}` when the answer is sound,
+the same probe was already asked, or a claimed hesitation nothing supports —
+it never invents a question to fill the silence. The quote behind a probe is
+checked against the transcript, so a follow-up that quotes words the candidate
+never said is a 502 rather than a question. In the studio, *Ask a follow-up*
+inserts the question right after the answer it belongs to and steps into it;
+one follow-up per answer, and the loop still ends when you say it does.
 
 An answer is recorded in the browser (`MediaRecorder`) and transcribed by the
 API, not by the browser's own `SpeechRecognition`: that service ended the
@@ -131,6 +145,15 @@ and the scores are comparable), requires all of them to be scored, and computes
 the overall score as their mean with the band derived from it. The interview
 length is chosen in the studio (3, 4, 6 or 8 questions) and passed as
 `questions` to `/interview/questions`.
+
+A résumé is read by the API, not the browser: `POST /interview/resume` takes the
+uploaded file as its raw body (PDF via PyMuPDF, `.docx` via python-docx, text
+directly) and returns the lines grouped by the résumé's own headings —
+experience, projects, education, coursework, skills — with the bullets beneath
+each experience or project entry kept as its `detail`. Those lines are what the
+questions are built from, so a question can name `Zerodha` or `SmartMirror` and
+ask about the trade-off written under it. A file with no readable text returns
+no lines and a note saying so; it is never replaced by a sample résumé.
 
 At least one of `resume`, `role` and `subject` is required (422 otherwise).
 The frontend (`frontend/src/lib/interview.ts`) falls back to its own template

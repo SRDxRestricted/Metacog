@@ -2,10 +2,24 @@ import { API_URL } from "./api";
 
 export type ItemKind = "subject" | "skill";
 
+/** The heading a résumé line was read under (`app/resume.py`). */
+export type ResumeSection =
+  | "summary"
+  | "experience"
+  | "projects"
+  | "education"
+  | "skills"
+  | "subjects"
+  | "other";
+
 export type ResumeItem = {
   id: string;
   label: string;
   kind: ItemKind;
+  /** The section the line was listed under, when the résumé had one. */
+  section?: ResumeSection;
+  /** The bullets beneath an experience or project entry. */
+  detail?: string;
 };
 
 export type ResumeReading = {
@@ -28,6 +42,11 @@ export type InterviewQuestion = {
   id: string;
   text: string;
   focus: string;
+  /**
+   * Set only on a question the interview asked because of an answer: it is
+   * inserted right after that answer, and the loop steps into it.
+   */
+  followup?: boolean;
 };
 
 export const ROLES = [
@@ -55,14 +74,37 @@ export const MIN_QUESTIONS = 3;
 export const MAX_QUESTIONS = 8;
 
 const REQUEST_TIMEOUT = 8000;
+const RESUME_TIMEOUT = 30000;
 
 const HEADING =
   /^(skills?|technical skills?|core skills?|technologies|subjects?|coursework|projects?|selected projects?|experience|research|education|awards?)\b/i;
 
-const TEXT_FILE = /\.(txt|md|markdown|csv)$/i;
+const TEXT_FILE = /\.(txt|md|markdown)$/i;
 
 function kindFor(heading: string): ItemKind {
   return /skill|technolog/i.test(heading) ? "skill" : "subject";
+}
+
+function sectionFor(heading: string): ResumeSection {
+  const lower = heading.toLowerCase();
+
+  if (/project|research/.test(lower)) {
+    return "projects";
+  }
+
+  if (/experience|employment/.test(lower)) {
+    return "experience";
+  }
+
+  if (/education/.test(lower)) {
+    return "education";
+  }
+
+  if (/course|subject/.test(lower)) {
+    return "subjects";
+  }
+
+  return /skill|technolog/.test(lower) ? "skills" : "other";
 }
 
 function splitEntries(line: string): string[] {
@@ -73,9 +115,14 @@ function splitEntries(line: string): string[] {
     .filter((value) => value.length > 2 && value.length <= 48);
 }
 
+/**
+ * The local reader, used only when the API is not running: it keeps the lines
+ * under each heading, so the questions still name what the candidate listed.
+ */
 function parseResumeText(text: string): ResumeItem[] {
   const items: ResumeItem[] = [];
-  let current: ItemKind | null = null;
+  let current: ItemKind = "subject";
+  let section: ResumeSection = "other";
 
   text.split(/\r?\n/).forEach((raw) => {
     const line = raw.trim();
@@ -86,10 +133,20 @@ function parseResumeText(text: string): ResumeItem[] {
 
     if (line.length <= 32 && HEADING.test(line)) {
       current = kindFor(line);
+      section = sectionFor(line);
       return;
     }
 
-    splitEntries(line).forEach((part) => {
+    const heading = line.match(/^([^:]{2,30}):\s*(.*)$/);
+
+    if (heading && HEADING.test(heading[1]!)) {
+      current = kindFor(heading[1]!);
+      section = sectionFor(heading[1]!);
+    }
+
+    const body = heading && HEADING.test(heading[1]!) ? heading[2]! : line;
+
+    splitEntries(body).forEach((part) => {
       if (items.length >= 14) {
         return;
       }
@@ -101,7 +158,8 @@ function parseResumeText(text: string): ResumeItem[] {
       items.push({
         id: `item-${items.length + 1}`,
         label: part,
-        kind: current ?? "subject",
+        kind: current,
+        section,
       });
     });
   });
@@ -109,40 +167,121 @@ function parseResumeText(text: string): ResumeItem[] {
   return items;
 }
 
-const DEMO_ITEMS: ResumeItem[] = [
-  { id: "item-1", label: "Distributed systems", kind: "subject" },
-  { id: "item-2", label: "Databases & indexing", kind: "skill" },
-  { id: "item-3", label: "Applied machine learning", kind: "subject" },
-  { id: "item-4", label: "Coursework: algorithms", kind: "subject" },
-  { id: "item-5", label: "Research: caching under load", kind: "subject" },
-  { id: "item-6", label: "TypeScript & Node", kind: "skill" },
-  { id: "item-7", label: "Mentoring junior engineers", kind: "skill" },
-  { id: "item-8", label: "Systems design interviews", kind: "skill" },
-];
+function parseReading(value: unknown, file: File): ResumeReading | null {
+  if (!value || typeof value !== "object") {
+    return null;
+  }
 
+  const { source, items, note } = value as {
+    source?: unknown;
+    items?: unknown;
+    note?: unknown;
+  };
+
+  if (!Array.isArray(items)) {
+    return null;
+  }
+
+  const rows: ResumeItem[] = [];
+
+  items.forEach((row) => {
+    if (!row || typeof row !== "object") {
+      return;
+    }
+
+    const { label, kind, section, detail } = row as {
+      label?: unknown;
+      kind?: unknown;
+      section?: unknown;
+      detail?: unknown;
+    };
+
+    if (typeof label !== "string" || label.trim().length < 2) {
+      return;
+    }
+
+    rows.push({
+      id: `item-${rows.length + 1}`,
+      label: label.trim(),
+      kind: kind === "skill" ? "skill" : "subject",
+      section: typeof section === "string" ? (section as ResumeSection) : "other",
+      detail: typeof detail === "string" && detail.trim() ? detail.trim() : undefined,
+    });
+  });
+
+  return {
+    source: typeof source === "string" && source.trim() ? source.trim() : file.name,
+    items: rows,
+    note:
+      typeof note === "string" && note.trim()
+        ? note.trim()
+        : `Read ${rows.length} lines from your résumé.`,
+  };
+}
+
+/**
+ * The résumé's own lines, read by the API (PDF, Word and text alike), so the
+ * questions are about the projects and employers that are actually on it.
+ *
+ * When the API is not running a text résumé is still read here, but a PDF or a
+ * Word file is reported as unreadable rather than replaced by a sample outline:
+ * an interview built from somebody else's projects is worse than none.
+ */
 export async function readResume(file: File): Promise<ResumeReading> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), RESUME_TIMEOUT);
+
+  try {
+    const response = await fetch(
+      `${API_URL}/interview/resume?filename=${encodeURIComponent(file.name)}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": file.type || "application/octet-stream" },
+        body: file,
+        signal: controller.signal,
+      },
+    );
+
+    if (response.ok) {
+      const reading = parseReading(await response.json(), file);
+
+      if (reading) {
+        return reading;
+      }
+    } else {
+      const failure = (await response.json().catch(() => null)) as {
+        detail?: unknown;
+      } | null;
+
+      if (typeof failure?.detail === "string" && failure.detail.trim()) {
+        throw new Error(failure.detail.trim());
+      }
+    }
+  } catch (error) {
+    if (error instanceof Error && error.message && !/abort/i.test(error.message)) {
+      throw error;
+    }
+  } finally {
+    window.clearTimeout(timer);
+  }
+
   if (TEXT_FILE.test(file.name) && file.size <= 1_000_000) {
     const items = parseResumeText(await file.text());
 
-    if (items.length > 0) {
-      return {
-        source: file.name,
-        items,
-        note: "Read from the text of your résumé. Untick anything you would not want asked about.",
-      };
-    }
-
     return {
       source: file.name,
-      items: DEMO_ITEMS,
-      note: "No skills or subject headings were found in that text, so a sample outline is shown. Untick anything you would not want asked about.",
+      items,
+      note:
+        items.length > 0
+          ? "The API is not running, so this was read here: only the lines under your headings are used. Start the backend to read the bullets of each entry too."
+          : "The API is not running, and no skills or subject headings were found in that text. Start the backend to read it properly.",
     };
   }
 
   return {
     source: file.name,
-    items: DEMO_ITEMS,
-    note: "PDF and Word pages are not parsed in the browser yet, so this is a sample outline of a typical résumé. Tick what you want covered — or upload a .txt or .md copy to read your own.",
+    items: [],
+    note: "The API is not running, so this file could not be read. Start the backend, then upload the résumé again — questions are built from its own projects and experience.",
   };
 }
 
@@ -166,26 +305,48 @@ export function focusSummary(focus: InterviewFocus): string {
 }
 
 const RESUME_MOVES = [
-  "take me into the decision behind it, not the description",
-  "what did you personally own, and what did the team own",
+  "take me into the decision behind that, not the description",
+  "what did you personally own there, and what did the team own",
   "what would you do differently with what you know now",
   "who was the hardest person to convince, and how did you do it",
+  "where did it nearly fail, and what did you change",
+  "what did it cost — time, money or someone's patience",
 ];
 
+function trim(text: string, limit: number): string {
+  const value = text.replace(/\s+/g, " ").trim();
+
+  if (value.length <= limit) {
+    return value;
+  }
+
+  const cut = value.slice(0, limit);
+  const space = cut.lastIndexOf(" ");
+
+  return `${space > 40 ? cut.slice(0, space) : cut}…`;
+}
+
+/** A question per résumé entry, opening on what that entry's bullets say. */
 function resumePool(focus: InterviewFocus): InterviewQuestion[] {
-  const items = focus.resume?.items ?? [];
+  const items = (focus.resume?.items ?? []).filter(
+    (item) => item.section !== "summary",
+  );
   const subject = focus.subject ? focus.subject.toLowerCase() : null;
   const pool: InterviewQuestion[] = [];
 
-  for (let index = 0; index < 4 && items.length > 0; index += 1) {
+  for (let index = 0; index < 6 && items.length > 0; index += 1) {
     const item = items[index % items.length]!;
-    const move = RESUME_MOVES[Math.floor(index / items.length) % RESUME_MOVES.length]!;
+    const move =
+      RESUME_MOVES[Math.floor(index / items.length) % RESUME_MOVES.length]!;
     const lead = subject ? `${item.label}, in ${subject}` : item.label;
+    const evidence = item.detail
+      ? ` — you wrote "${trim(item.detail, 120)}".`
+      : ":";
 
     pool.push({
       id: `resume-${index + 1}`,
       focus: item.label,
-      text: `${lead}: ${move}?`,
+      text: `On ${lead}${evidence} ${move}?`,
     });
   }
 
@@ -244,20 +405,22 @@ function rolePool(focus: InterviewFocus): InterviewQuestion[] {
 function openingQuestion(focus: InterviewFocus): InterviewQuestion {
   const role = focus.role?.toLowerCase() ?? null;
   const subject = focus.subject?.toLowerCase() ?? null;
+  const named =
+    focus.resume?.items.find((item) => item.detail) ?? focus.resume?.items[0];
+
+  if (named) {
+    return {
+      id: "opening",
+      focus: named.label,
+      text: `Start where the detail is thickest: ${named.label}. What did you own there, and what did the team own?`,
+    };
+  }
 
   if (role) {
     return {
       id: "opening",
       focus: "Positioning",
       text: `We have twenty minutes. Start with the work you have done as a ${role} — what did you actually own?`,
-    };
-  }
-
-  if (focus.resume) {
-    return {
-      id: "opening",
-      focus: "Overview",
-      text: "Walk me through this résumé in two minutes, and stop on the one line you would defend hardest.",
     };
   }
 
@@ -399,6 +562,8 @@ export async function requestQuestions(
               items: focus.resume.items.map((item) => ({
                 label: item.label,
                 kind: item.kind,
+                section: item.section ?? "other",
+                detail: item.detail ?? null,
               })),
             }
           : null,

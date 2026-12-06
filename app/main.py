@@ -2,7 +2,8 @@
 
 The interview module, end to end: the questions of one interview planned from a
 résumé, a role, a subject, or any combination of them; one recorded answer
-turned into text; one answer judged; and the whole interview read once it ends.
+turned into text; one answer judged and the one follow-up it earns; and the
+whole interview read once it ends.
 Plus a health check the frontend can read before hiding a feature. The RAG
 pipeline (``rag/``) is imported, never modified.
 
@@ -12,9 +13,9 @@ Run it from the repository root, with the shared environment already installed::
 
 The key, the endpoint and the model are the ones stage 8 already reads
 (``LLM_API_KEY``, ``LLM_BASE_URL``, ``LLM_MODEL``). The interview module adds
-``INTERVIEW_TEMPERATURE``, ``INTERVIEW_MAX_TOKENS``, ``EVALUATION_*`` and
-``REPORT_*``, and for the recording ``TRANSCRIBE_MODEL`` and
-``TRANSCRIBE_TIMEOUT``.
+``INTERVIEW_TEMPERATURE``, ``INTERVIEW_MAX_TOKENS``, ``EVALUATION_*``,
+``FOLLOWUP_*`` and ``REPORT_*``, and for the recording ``TRANSCRIBE_MODEL``
+and ``TRANSCRIBE_TIMEOUT``.
 """
 
 from __future__ import annotations
@@ -32,6 +33,12 @@ from .evaluation import (
     EvaluationReport,
     generate_evaluation,
 )
+from .followup import (
+    FollowupError,
+    FollowupRequest,
+    FollowupResponse,
+    generate_followup,
+)
 from .interview import (
     DEFAULT_QUESTION_COUNT,
     InterviewFocus,
@@ -45,6 +52,12 @@ from .report import (
     InterviewReportRequest,
     ReportError,
     generate_report,
+)
+from .resume import (
+    MAX_RESUME_BYTES,
+    ResumeReadError,
+    ResumeReading,
+    read_resume,
 )
 from .transcription import (
     MAX_AUDIO_BYTES,
@@ -60,10 +73,11 @@ __all__ = ["app"]
 DEFAULT_ORIGINS = ("http://127.0.0.1:5173", "http://localhost:5173")
 
 DESCRIPTION = (
-    "Metacog's application API. Step 1 plans the questions of one mock "
-    "interview from a résumé, a role, a subject, or any combination; step 2 "
-    "turns one recorded answer into text; step 3 judges it; step 4 reads the "
-    "whole interview once it ends."
+    "Metacog's application API. Step 1 reads the uploaded résumé into the lines "
+    "an interview asks about and plans the questions of one mock interview from "
+    "a résumé, a role, a subject, or any combination; step 2 turns one recorded "
+    "answer into text; step 3 judges it and asks the one follow-up it earns; "
+    "step 4 reads the whole interview once it ends."
 )
 
 
@@ -126,6 +140,49 @@ def interview_questions(focus: InterviewFocus) -> InterviewQuestionsResponse:
 
 
 @app.post(
+    "/interview/resume",
+    response_model=ResumeReading,
+    responses={
+        413: {"description": "The file is larger than 10 MB"},
+        422: {
+            "description": (
+                "The file is empty, unsupported, encrypted or holds no "
+                "readable text"
+            )
+        },
+    },
+)
+async def interview_resume(request: Request, filename: str = "") -> ResumeReading:
+    """Read one uploaded résumé into the lines an interview asks about.
+
+    The body is the file exactly as uploaded, with the file's own
+    ``Content-Type``, and its name in ``?filename=``. PDF text comes from
+    PyMuPDF and Word text from ``python-docx``; the result is grouped by the
+    résumé's own headings — experience, projects, education, coursework, skills
+    — and each experience or project entry keeps the bullets beneath it, so the
+    questions can be about the candidate's own work instead of the field.
+
+    A file with no readable text comes back with no items and a note saying so:
+    a résumé that could not be read is reported, never replaced by a sample one.
+    """
+    data = await request.body()
+
+    if len(data) > MAX_RESUME_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=(
+                f"That file is larger than {MAX_RESUME_BYTES // (1024 * 1024)} MB. "
+                "Upload the résumé on its own."
+            ),
+        )
+
+    try:
+        return read_resume(data, filename=filename)
+    except ResumeReadError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post(
     "/interview/evaluate",
     response_model=EvaluationReport,
     responses={
@@ -145,6 +202,37 @@ def interview_evaluate(request: AnswerEvaluationRequest) -> EvaluationReport:
     except LLMConfigError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except (LLMRequestError, LLMResponseError, EvaluationError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.post(
+    "/interview/followup",
+    response_model=FollowupResponse,
+    responses={
+        502: {"description": "The provider failed or quoted words not in the answer"},
+        503: {"description": "No LLM_API_KEY is configured"},
+    },
+)
+def interview_followup(request: FollowupRequest) -> FollowupResponse:
+    """Ask the one follow-up question an answer deserves.
+
+    The answer is read for a mistake (something wrong), a flaw (something
+    unsupported, contradictory or dodged) or a hesitation (hedging, pauses,
+    fillers), and one question comes back that goes after the most
+    consequential of them. ``followup`` is null when the answer is sound,
+    when the same probe was already asked, or when the hesitation nothing
+    measured supports — a follow-up invented to fill the silence is the one
+    thing this endpoint will not do.
+
+    Every quote is checked against the transcript first: a follow-up that
+    quotes words the candidate never said is a 502, never a question, so a
+    probe can only be about something that was actually said.
+    """
+    try:
+        return FollowupResponse(followup=generate_followup(request))
+    except LLMConfigError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except (LLMRequestError, LLMResponseError, FollowupError) as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
