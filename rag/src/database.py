@@ -115,6 +115,8 @@ __all__ = [
     "QuizAttemptRecord",
     "QuizQuestionSourceRecord",
     "QUIZZES_TABLE",
+    "TOPICS_TABLE",
+    "TopicRecord",
     "QUIZ_STATUSES",
     "QuestionRecord",
     "QuizRecord",
@@ -220,6 +222,9 @@ QUIZ_ATTEMPTS_TABLE = "quiz_attempts"
 
 #: Table holding one row per answer a student gave in an attempt.
 QUIZ_ATTEMPT_ANSWERS_TABLE = "quiz_attempt_answers"
+
+#: Table holding one row per topic in the study taxonomy.
+TOPICS_TABLE = "topics"
 
 #: Attempt states: ``in_progress`` (started, no score yet), ``submitted``
 #: (answers handed in, scoring may still be writing), ``abandoned`` (left and
@@ -2069,6 +2074,117 @@ class QuizAttemptAnswerRecord(Base):
             f"<QuizAttemptAnswerRecord {self.id!s} attempt={self.attempt_id!s} "
             f"question={self.question_id!s} graded={self.is_correct is not None}>"
         )
+
+
+class TopicRecord(Base):
+    """One topic in the study taxonomy, optionally nested under a parent topic.
+
+    The subject matter someone is being assessed on, organised as a tree:
+    "Machine learning" contains "Backpropagation", which may contain
+    "Vanishing gradients". Mastery, revision schedules and flashcards all hang
+    off these rows.
+
+    Design notes
+    ------------
+    * **Topics are a global taxonomy, not workspace-owned.** There is
+      deliberately no ``workspace_id``: a topic is a subject ("Backpropagation"),
+      not a thing a user owns, and the frontend already treats them that way —
+      ``Topic`` in ``frontend/src/lib/skills.ts`` is ``{ name, subject, code,
+      weight, target }`` with no workspace and nothing to share. Per-workspace
+      topics would fork "Statistics" into as many rows as there are workspaces,
+      which is exactly what mastery comparison and revision scheduling need to
+      avoid. Who may *see* a topic is a question for the tables that reference
+      it (a mastery row is scoped by workspace and user); the taxonomy itself is
+      shared.
+    * **``name`` is unique globally, as the design diagram specifies.** Because
+      the taxonomy is global, "Backpropagation" is one row no matter who studies
+      it, so a second insert is a uniqueness violation rather than a second
+      subject that quietly splits the mastery history in two. Names are compared
+      case-sensitively (``varchar``); ``users.email`` uses ``citext`` because an
+      email address is one identity, whereas topic names are curated by the
+      application — if case-insensitive equality is wanted later, ``citext`` or a
+      ``lower(name)`` unique index is a deliberate migration.
+    * **``parent_topic_id`` is nullable and self-referencing.** NULL means a
+      top-level topic. The foreign key points at the same table, so the
+      hierarchy is a tree in one table rather than a second "subtopics" table
+      and a pair of columns.
+    * **A topic cannot be its own parent**, checked by
+      ``ck_topics_not_own_parent``. That catches the one-row cycle at the only
+      place the database can see it. **Deeper cycles** (A → B → A, or a longer
+      loop) are not expressible as a row constraint: they are prevented when the
+      parent is set, by walking ancestors with a recursive CTE and refusing the
+      update if the topic is already one of them. The model documents that as an
+      application rule; a trigger would be the alternative if the table must
+      defend itself against writers that bypass the API.
+    * **Deleting a topic deletes its branch.** ``ON DELETE CASCADE`` on the
+      self-reference: a subtopic has no meaning without its parent — "Vanishing
+      gradients" under a deleted "Backpropagation" would silently become a
+      top-level topic nobody asked for — so removing a topic removes the subtree
+      in one deliberate statement. This is the same reasoning as ``questions``
+      under a ``quiz``. Later tables that reference topics (topic mastery,
+      flashcards, review schedules) each decide whether history may block this;
+      a mastery row with ``NO ACTION`` would refuse the delete instead.
+    * **The self-reference is indexed.** PostgreSQL does not index foreign keys,
+      and "the children of this topic" — the tree walk — filters on it, as does
+      the cascade.
+    * **``description`` is optional prose.** A short gloss of the topic for the
+      UI; nullable because a topic is usable from its name alone, and TEXT
+      because it may be a paragraph.
+    """
+
+    __tablename__ = TOPICS_TABLE
+    __table_args__ = (
+        UniqueConstraint("name", name="uq_topics_name"),
+        CheckConstraint(
+            "parent_topic_id IS NULL OR parent_topic_id <> id",
+            name="ck_topics_not_own_parent",
+        ),
+        Index("ix_topics_parent_topic_id", "parent_topic_id"),
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        primary_key=True,
+        server_default=text("gen_random_uuid()"),
+    )
+    #: NULL for a top-level topic; the parent's id for a subtopic.
+    parent_topic_id: Mapped[UUID | None] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey(
+            "topics.id",
+            name="fk_topics_parent_topic_id_topics",
+            ondelete="CASCADE",
+        ),
+        nullable=True,
+    )
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=text("CURRENT_TIMESTAMP"),
+        nullable=False,
+    )
+
+    # Self-referential: ``remote_side`` tells SQLAlchemy which end is the
+    # "one" side (the parent row) when both ends are this table.
+    parent: Mapped[TopicRecord | None] = relationship(
+        "TopicRecord",
+        back_populates="children",
+        remote_side=[id],
+    )
+    # ``passive_deletes=True`` lets the database cascade the subtree instead of
+    # the ORM loading every descendant first; delete-orphan still covers a child
+    # removed from the collection in Python.
+    children: Mapped[list[TopicRecord]] = relationship(
+        "TopicRecord",
+        back_populates="parent",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        parent = "-" if self.parent_topic_id is None else str(self.parent_topic_id)
+        return f"<TopicRecord {self.id!s} name={self.name!r} parent={parent}>"
 
 
 # --------------------------------------------------------------------------- #
