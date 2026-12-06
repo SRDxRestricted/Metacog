@@ -59,6 +59,7 @@ from sqlalchemy import (
     BigInteger,
     CheckConstraint,
     Computed,
+    Boolean,
     DateTime,
     Double,
     ForeignKey,
@@ -100,7 +101,9 @@ __all__ = [
     "INGESTION_JOB_STATUSES",
     "INGESTION_STAGES",
     "QUESTIONS_TABLE",
+    "QUESTION_OPTIONS_TABLE",
     "QUESTION_TYPES",
+    "QuestionOptionRecord",
     "QUIZZES_TABLE",
     "QUIZ_STATUSES",
     "QuestionRecord",
@@ -159,6 +162,9 @@ CHAT_MESSAGE_SOURCES_TABLE = "chat_message_sources"
 
 #: Table holding one row per authored question inside a quiz.
 QUESTIONS_TABLE = "questions"
+
+#: Table holding one row per answer option of a multiple-choice question.
+QUESTION_OPTIONS_TABLE = "question_options"
 
 #: Question formats the application can actually produce and grade. Today that
 #: is one: ``mcq`` — the frontend's only question shape is
@@ -1486,11 +1492,133 @@ class QuestionRecord(Base):
         "QuizRecord",
         back_populates="questions",
     )
+    # Reverse side of ``QuestionOptionRecord.question``; no column, so no DDL.
+    # Delete-orphan, like ``QuizRecord.questions``: an option is the question's
+    # content, so it goes with it (the foreign key cascades too).
+    options: Mapped[list[QuestionOptionRecord]] = relationship(
+        "QuestionOptionRecord",
+        back_populates="question",
+        cascade="all, delete-orphan",
+    )
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return (
             f"<QuestionRecord {self.id!s} quiz={self.quiz_id!s} "
             f"order={self.question_order} type={self.question_type!r}>"
+        )
+
+
+class QuestionOptionRecord(Base):
+    """One answer option of a multiple-choice question.
+
+    The choices a student picks from, and which of them is right. Options are a
+    *property of some questions*, not of every question: an open-ended or
+    descriptive item has none, and nothing here forces one to exist.
+
+    Design notes
+    ------------
+    * **``question_id`` owns the row.** ``ON DELETE CASCADE``, like
+      ``questions.quiz_id``: an option is not data in its own right, it is one
+      choice of one question. It must never be the thing that makes a question
+      — or the quiz above it — undeletable.
+    * **``(question_id, option_order)`` is unique, and that unique index is the
+      ``question_id`` index.** Two options cannot both be choice 2 of the same
+      question, so a retried insert cannot leave the UI two "B"s to pick
+      between. Because the unique index's leading column is ``question_id``,
+      no separate ``ix_question_options_question_id`` is created — it would be
+      a duplicate B-tree. ``option_order`` must also be positive, so options
+      are numbered from 1 and no caller can invent a zeroth or negative choice.
+    * **``is_correct`` is a flag on the option, and that is where correctness
+      lives.** For a single-answer question the right answer is "the option whose
+      flag is true" — no separate answer column, no key to keep in sync. The
+      alternative, an ``answer_key`` entry naming an option id, would let the
+      two disagree; ``questions.answer_key`` therefore stays NULL for ``mcq``
+      once options exist, and is reserved for formats that have no option rows.
+    * **One correct option per question, enforced.** The application's only
+      format is single-answer multiple choice: the frontend's ``QuizQuestion``
+      carries one ``answer: option id`` (``frontend/src/lib/assistant.ts``), so
+      a question with two true options would be a question it cannot mark.
+      ``uq_question_options_one_correct`` — a partial unique index on
+      ``question_id`` ``WHERE is_correct`` — makes the database refuse the
+      second true option instead of letting a bad generation create a question
+      with two right answers. Multi-select is a real possibility later; enabling
+      it is a deliberate migration that drops this index, not an accident of
+      inserting one more row. The index also serves the grading lookup ("the
+      one correct option of this question").
+    * **Zero correct options is allowed at the database level.** During
+      generation the options are written before the key is decided, and a
+      ``draft`` question may legitimately have none yet; the *business* rule is
+      that a question flipped to ``active`` has exactly one, which is a
+      publication check, not a column constraint (PostgreSQL cannot express
+      "exactly one row per parent" without a trigger or a deferred constraint).
+    * **``is_correct`` must not reach a student before submission.** Same rule
+      as ``questions.answer_key``: the read path must project explicit columns
+      (``id, option_order, option_text``) or use a student schema that omits
+      this flag, and include it only in grading or a post-submission review.
+      ``SELECT *`` into a pre-submission payload would hand the answer away.
+    * **``option_text`` is TEXT and not blank-checked here.** The frontend
+      rotates options and keeps their text as-is; an empty option is caught by
+      the generator rather than by a constraint, because generation writes
+      several rows per question and a hard failure mid-insert would be a worse
+      failure mode than an obviously empty choice. (``question_text`` *is*
+      checked, because a question with no text is not a question.)
+    * **No ``created_at``.** An option is part of a question written in one
+      generation step, and ``questions.created_at`` already dates that write; a
+      second timestamp could only disagree with it.
+    """
+
+    __tablename__ = QUESTION_OPTIONS_TABLE
+    __table_args__ = (
+        UniqueConstraint(
+            "question_id",
+            "option_order",
+            name="uq_question_options_question_id_option_order",
+        ),
+        CheckConstraint(
+            "option_order >= 1", name="ck_question_options_option_order_positive"
+        ),
+        # One correct option per question: the application is single-answer.
+        Index(
+            "uq_question_options_one_correct",
+            "question_id",
+            unique=True,
+            postgresql_where=text("is_correct"),
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        primary_key=True,
+        server_default=text("gen_random_uuid()"),
+    )
+    question_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey(
+            "questions.id",
+            name="fk_question_options_question_id_questions",
+            ondelete="CASCADE",
+        ),
+        nullable=False,
+    )
+    option_text: Mapped[str] = mapped_column(Text, nullable=False)
+    #: 1-based choice number within the question; unique per question.
+    option_order: Mapped[int] = mapped_column(Integer, nullable=False)
+    #: The answer, for a single-answer question; never sent pre-submission.
+    is_correct: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        server_default=text("false"),
+    )
+
+    question: Mapped[QuestionRecord] = relationship(
+        "QuestionRecord",
+        back_populates="options",
+    )
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return (
+            f"<QuestionOptionRecord {self.id!s} question={self.question_id!s} "
+            f"order={self.option_order} correct={self.is_correct}>"
         )
 
 
