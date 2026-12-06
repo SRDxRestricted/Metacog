@@ -103,7 +103,9 @@ __all__ = [
     "QUESTIONS_TABLE",
     "QUESTION_OPTIONS_TABLE",
     "QUESTION_TYPES",
+    "QUIZ_QUESTION_SOURCES_TABLE",
     "QuestionOptionRecord",
+    "QuizQuestionSourceRecord",
     "QUIZZES_TABLE",
     "QUIZ_STATUSES",
     "QuestionRecord",
@@ -165,6 +167,9 @@ QUESTIONS_TABLE = "questions"
 
 #: Table holding one row per answer option of a multiple-choice question.
 QUESTION_OPTIONS_TABLE = "question_options"
+
+#: Table joining a quiz question to the chunks it was generated from.
+QUIZ_QUESTION_SOURCES_TABLE = "quiz_question_sources"
 
 #: Question formats the application can actually produce and grade. Today that
 #: is one: ``mcq`` — the frontend's only question shape is
@@ -1500,6 +1505,15 @@ class QuestionRecord(Base):
         back_populates="question",
         cascade="all, delete-orphan",
     )
+    # Reverse side of ``QuizQuestionSourceRecord.question``; no column, no DDL.
+    # The chunks a question was generated from; delete-orphan so a question's
+    # citations go with it, exactly as an answer's does in
+    # ``ChatMessageRecord.sources``.
+    sources: Mapped[list[QuizQuestionSourceRecord]] = relationship(
+        "QuizQuestionSourceRecord",
+        back_populates="question",
+        cascade="all, delete-orphan",
+    )
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return (
@@ -1619,6 +1633,105 @@ class QuestionOptionRecord(Base):
         return (
             f"<QuestionOptionRecord {self.id!s} question={self.question_id!s} "
             f"order={self.option_order} correct={self.is_correct}>"
+        )
+
+
+class QuizQuestionSourceRecord(Base):
+    """The chunks a quiz question was generated from — its citation trail.
+
+    The evidence behind a generated question: which passages of which documents
+    the model was given when it wrote the prompt and the right answer. It is the
+    quiz counterpart of :class:`ChatMessageSourceRecord`, and deliberately has
+    the same shape, so "what was this grounded in" is answered the same way for
+    an answer and for a question.
+
+    Design notes
+    ------------
+    * **The primary key is ``(question_id, chunk_id)``.** A source row is a
+      *fact about a pair* — "question Q was generated from chunk C" — not an
+      object with its own identity. No surrogate id is invented, and the
+      composite key states the rule: a question may not list the same chunk
+      twice, because the same passage counted twice is not extra evidence. A
+      repeat is a primary-key violation, not a duplicate row for reads to
+      de-duplicate.
+    * **``chunk_id`` is a ``BIGINT`` referencing ``chunks.id`` — not
+      ``chunks.chunk_id``.** ``chunks`` has a ``BIGINT`` surrogate primary key
+      and a separate ``VARCHAR(255)`` ``chunk_id`` that is the readable citation
+      handle (``document_id:page_number:chunk_index``, unique). The surrogate is
+      what belongs here: it is the stable key a join and the cascade use, while
+      the citation string is content that can be rebuilt from the chunk's own
+      columns. The retriever's
+      :class:`~src.retriever.RetrievedChunk` carries the string ``chunk_id``,
+      so the writer resolves it through ``uq_chunks_chunk_id`` when it records
+      the source.
+    * **Nothing about ``chunks`` changes.** Its primary key stays ``bigint``,
+      ``embedding`` stays ``VECTOR(384)``, ``search_vector`` stays a generated
+      ``TSVECTOR``, and the HNSW and GIN indexes are untouched — this table only
+      reads them.
+    * **Both foreign keys cascade, and only the association is lost.** A source
+      row is a link, not the data on either end. Deleting a question (directly,
+      or with its quiz, which ``questions`` already cascades from) drops its
+      links and never touches chunks. Deleting a chunk — a re-ingest deletes and
+      rewrites a document's chunks — drops the links pointing at it and never
+      touches the question or its options. With ``NO ACTION`` ordinary
+      re-ingestion would fail while any question still cited an old chunk,
+      which would break retrieval rather than protect it. The cost is
+      acknowledged: after a re-ingest a question keeps its text but loses the
+      row that proved which passage it came from. If provenance must outlive
+      re-ingestion, the durable copy is a snapshot (document id, page, quoted
+      span) on the question, not a second foreign key.
+    * **Only ``ix_quiz_question_sources_chunk_id`` is added.** The primary key
+      already indexes ``(question_id, chunk_id)``, and its leading column serves
+      every "sources of this question" read and the question-side cascade, so a
+      separate ``question_id`` index would be duplicate write cost. Lookups by
+      chunk — "which questions did this chunk generate", and the chunk-side
+      cascade — have no usable index otherwise.
+    * **No own ``created_at``.** The question already carries the time, and a
+      source row is written in the same step, so a second timestamp could only
+      disagree with it.
+    """
+
+    __tablename__ = QUIZ_QUESTION_SOURCES_TABLE
+    __table_args__ = (
+        Index("ix_quiz_question_sources_chunk_id", "chunk_id"),
+    )
+
+    question_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey(
+            "questions.id",
+            name="fk_quiz_question_sources_question_id_questions",
+            ondelete="CASCADE",
+        ),
+        primary_key=True,
+    )
+    chunk_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey(
+            "chunks.id",
+            name="fk_quiz_question_sources_chunk_id_chunks",
+            ondelete="CASCADE",
+        ),
+        primary_key=True,
+    )
+
+    question: Mapped[QuestionRecord] = relationship(
+        "QuestionRecord",
+        back_populates="sources",
+    )
+    # One-directional on purpose: the retrieval pipeline never navigates from a
+    # chunk to the questions it generated, so ``ChunkRecord`` stays untouched.
+    # ``passive_deletes="all"`` leaves the delete to the database's CASCADE;
+    # without it the ORM would try to null a primary-key column first.
+    chunk: Mapped[ChunkRecord] = relationship(
+        "ChunkRecord",
+        passive_deletes="all",
+    )
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return (
+            f"<QuizQuestionSourceRecord question={self.question_id!s} "
+            f"chunk={self.chunk_id}>"
         )
 
 
