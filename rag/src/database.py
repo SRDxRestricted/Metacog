@@ -99,8 +99,11 @@ __all__ = [
     "DocumentRecord",
     "INGESTION_JOB_STATUSES",
     "INGESTION_STAGES",
+    "QUESTIONS_TABLE",
+    "QUESTION_TYPES",
     "QUIZZES_TABLE",
     "QUIZ_STATUSES",
+    "QuestionRecord",
     "QuizRecord",
     "UserRecord",
     "WORKSPACE_ROLES",
@@ -153,6 +156,23 @@ CHAT_MESSAGES_TABLE = "chat_messages"
 
 #: Table joining a chat message to the chunks its answer was grounded in.
 CHAT_MESSAGE_SOURCES_TABLE = "chat_message_sources"
+
+#: Table holding one row per authored question inside a quiz.
+QUESTIONS_TABLE = "questions"
+
+#: Question formats the application can actually produce and grade. Today that
+#: is one: ``mcq`` — the frontend's only question shape is
+#: ``QuizQuestion { prompt, options: {id, text}[], answer: option id, note }``
+#: (``frontend/src/lib/assistant.ts``), a single-answer multiple-choice item, and
+#: nothing in the backend generates any other form. The CHECK constraint on
+#: ``questions.question_type`` is built from this tuple, so supporting a new
+#: format (``true_false``, ``short_answer``, ``multi_select``) is one edit here
+#: plus its migration — not a silent row nothing can render or grade.
+QUESTION_TYPES = ("mcq",)
+
+#: Points a question is worth when the caller does not say: one, the unit a quiz
+#: total is naturally counted in.
+DEFAULT_QUESTION_POINTS = 1
 
 #: Table holding one row per quiz a workspace owns.
 QUIZZES_TABLE = "quizzes"
@@ -1323,10 +1343,154 @@ class QuizRecord(Base):
         back_populates="quizzes",
     )
 
+    # Reverse side of ``QuestionRecord.quiz``; no column, so no DDL.
+    # ``cascade="all, delete-orphan"`` matches ``ChatSessionRecord.messages``: a
+    # question is the quiz's own content, so it goes with it — and the database
+    # does the same through ``fk_questions_quiz_id_quizzes`` when a row is
+    # removed without the ORM.
+    questions: Mapped[list[QuestionRecord]] = relationship(
+        "QuestionRecord",
+        back_populates="quiz",
+        cascade="all, delete-orphan",
+    )
+
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return (
             f"<QuizRecord {self.id!s} workspace={self.workspace_id!s} "
             f"status={self.status!r} title={self.title!r}>"
+        )
+
+
+class QuestionRecord(Base):
+    """One question of a quiz: its position, its format, its answer and points.
+
+    The text a student reads and the answer they are checked against. Options
+    (for a multiple-choice question), the chunks a question was generated from
+    and every answer a student gave live in separate tables.
+
+    Design notes
+    ------------
+    * **``quiz_id`` owns the row.** ``ON DELETE CASCADE``, like
+      ``chat_messages.session_id``: a question is not data in its own right, it
+      is the content of one quiz. With ``NO ACTION`` a quiz could never be
+      deleted until every question was removed by hand, and the questions of a
+      deleted quiz are not something to keep.
+    * **``(quiz_id, question_order)`` is unique, and that unique index is the
+      ``quiz_id`` index.** Two questions cannot occupy position 3 of the same
+      quiz — the database refuses the second, so a retry or a double-submitted
+      generation cannot leave two "Question 3" rows for the UI to pick between
+      arbitrarily. Because a unique constraint on ``(quiz_id, question_order)``
+      already indexes ``quiz_id`` as its leading column, no separate
+      ``ix_questions_quiz_id`` is created: it would be a duplicate B-tree with
+      every insert paying for it again. ``question_order`` must also be
+      positive, so positions start at 1 and no caller can invent a zeroth or
+      negative question.
+    * **``question_type`` is constrained** to :data:`QUESTION_TYPES`, which today
+      holds only ``mcq`` — the single format the application actually has
+      (``QuizQuestion`` in ``frontend/src/lib/assistant.ts``: a prompt, a list
+      of options and one correct option id). Adding a format is a deliberate
+      migration, so no row can claim a type nothing can render or grade.
+    * **``answer_key`` is JSONB and never holds the question text.** It is the
+      machine-readable key for the type, so each format can store the structure
+      it needs without a sparse column per format: today
+      ``{"correct_option_id": "<option id>"}`` for ``mcq``; a future
+      ``short_answer`` could store ``{"accepted": ["..."], "case_sensitive":
+      false}`` and a numeric one ``{"value": 0.5, "tolerance": 0.01}``. The
+      key is *not* the explanation (``explanation`` is its own column, shown
+      after an answer) and it is *not* where options live once that table
+      exists — for ``mcq`` the options carry their own ``is_correct`` flag, so
+      when a question gains its option rows the flag is the single source of
+      truth and ``answer_key`` may stay NULL; the rule is that exactly one place
+      holds the truth for a given type.
+    * **``answer_key`` must not reach a student before submission.** The table
+      cannot enforce that — it is a read-shaped rule, not a write-shaped one.
+      The API must never serialize this row wholesale into a pre-submission
+      payload: project explicit columns (``id, question_order, question_text,
+      question_type, points``) or use a student schema that omits ``answer_key``
+      (and ``question_options.is_correct``), and only include the key in the
+      grading path or in a post-submission review response. ``SELECT *`` and a
+      default ORM load into a response model would leak it.
+    * **``explanation`` is separate and nullable.** "Why the answer is this" is
+      feedback, not the key: it is prose for a human, it may be long, and the UI
+      shows it only after an answer. Keeping it out of ``answer_key`` means the
+      key stays a small machine-readable object and the explanation can be
+      edited without touching grading.
+    * **``points`` defaults to 1 and cannot be negative.** A quiz total is the
+      sum of these, and a negative value would let a question subtract from an
+      attempt's score — a typo that silently changes a mark. Zero is allowed
+      (a survey-style item worth nothing); ``ck_questions_points_non_negative``
+      only stops the impossible.
+    * **``created_at``** records when the question was written, which is what
+      orders a transcript of generation attempts; the quiz's own order is
+      ``question_order``, deliberately a plain integer rather than a fractional
+      index, so reordering is a deliberate rewrite of the affected positions.
+    """
+
+    __tablename__ = QUESTIONS_TABLE
+    __table_args__ = (
+        UniqueConstraint(
+            "quiz_id",
+            "question_order",
+            name="uq_questions_quiz_id_question_order",
+        ),
+        CheckConstraint(
+            "question_type IN ("
+            + ", ".join(repr(qtype) for qtype in QUESTION_TYPES)
+            + ")",
+            name="ck_questions_question_type_valid",
+        ),
+        CheckConstraint(
+            "question_order >= 1", name="ck_questions_question_order_positive"
+        ),
+        CheckConstraint("points >= 0", name="ck_questions_points_non_negative"),
+        CheckConstraint(
+            "length(question_text) > 0", name="ck_questions_question_text_not_blank"
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        primary_key=True,
+        server_default=text("gen_random_uuid()"),
+    )
+    quiz_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey(
+            "quizzes.id",
+            name="fk_questions_quiz_id_quizzes",
+            ondelete="CASCADE",
+        ),
+        nullable=False,
+    )
+    #: 1-based position in the quiz; unique per quiz.
+    question_order: Mapped[int] = mapped_column(Integer, nullable=False)
+    question_text: Mapped[str] = mapped_column(Text, nullable=False)
+    #: One of :data:`QUESTION_TYPES`; enforced by the CHECK above.
+    question_type: Mapped[str] = mapped_column(String(50), nullable=False)
+    #: Machine-readable key, shaped per type; never returned pre-submission.
+    answer_key: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    #: Feedback shown after answering; prose, not the key.
+    explanation: Mapped[str | None] = mapped_column(Text, nullable=True)
+    points: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        server_default=text(str(DEFAULT_QUESTION_POINTS)),
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=text("CURRENT_TIMESTAMP"),
+        nullable=False,
+    )
+
+    quiz: Mapped[QuizRecord] = relationship(
+        "QuizRecord",
+        back_populates="questions",
+    )
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return (
+            f"<QuestionRecord {self.id!s} quiz={self.quiz_id!s} "
+            f"order={self.question_order} type={self.question_type!r}>"
         )
 
 
