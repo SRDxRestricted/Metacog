@@ -138,13 +138,24 @@ export function createWorkspace(input: { title: string; code: string; summary: s
   };
 }
 
-/** The note files the browser itself can read: anything else is not parsed here. */
-const NOTE_FILE = /\.(txt|md|markdown)$/i;
+/** Plain-text notes: read straight from the file. */
+const NOTE_TEXT_FILE = /\.(txt|md|markdown)$/i;
 
-/** Words per page used to estimate a note's length; a real index measures the pages. */
+/** PDF notes: the page text is extracted here, in the browser. */
+const NOTE_PDF_FILE = /\.pdf$/i;
+
+/** The reading the hub accepts, the same limit the interview studio uses. */
+const NOTE_MAX_BYTES = 10 * 1024 * 1024;
+
+/** Words per page used when the file does not say how many pages it has. */
 const WORDS_PER_PAGE = 500;
 
-export type NoteDraft = { source: string; text: string };
+export type NoteDraft = {
+  source: string;
+  text: string;
+  /** The PDF's own page count, when it has one; otherwise the words decide. */
+  pages?: number;
+};
 
 /** How many words a note holds, counted the same way the estimate is. */
 export function countWords(text: string) {
@@ -157,29 +168,103 @@ export function estimatePages(words: number) {
 }
 
 /**
- * A pasted or uploaded note as text.
+ * The text of every page of a PDF, via PDF.js.
  *
- * Only `.txt` and `.md` are read: PDF and Word pages are not parsed in the
- * browser, so a note is never a guess at what a binary file might say.
+ * PDF.js is imported only when a PDF is actually chosen, so the reader is a
+ * separate chunk the hub does not pay for until it is used. A scanned PDF has
+ * no text to extract, which is reported rather than counted as a note.
  */
-export async function readNote(file: File): Promise<NoteDraft> {
-  if (!NOTE_FILE.test(file.name)) {
-    throw new Error("Only .txt and .md notes can be read here. Paste the text instead.");
+async function readPdfNote(file: File): Promise<NoteDraft> {
+  let pdfjs: typeof import("pdfjs-dist");
+
+  try {
+    pdfjs = await import("pdfjs-dist");
+    const worker = await import("pdfjs-dist/build/pdf.worker.min.mjs?url");
+
+    pdfjs.GlobalWorkerOptions.workerSrc = worker.default;
+  } catch {
+    throw new Error(
+      "The PDF reader could not be loaded. Reload the page and try again, or paste the text.",
+    );
   }
 
-  if (file.size > 1_000_000) {
-    throw new Error("That note is larger than 1 MB. Upload it in smaller parts.");
+  const data = new Uint8Array(await file.arrayBuffer());
+  const task = pdfjs.getDocument({ data });
+  let reading: Awaited<typeof task.promise>;
+
+  try {
+    reading = await task.promise;
+  } catch (error) {
+    await task.destroy().catch(() => undefined);
+    const name = (error as { name?: string } | null)?.name;
+
+    throw new Error(
+      name === "PasswordException"
+        ? "That PDF is password protected. Remove the password and upload it again."
+        : "That PDF could not be opened. Export it again, or paste the text.",
+    );
+  }
+
+  try {
+    const pages: string[] = [];
+
+    for (let index = 1; index <= reading.numPages; index += 1) {
+      const page = await reading.getPage(index);
+      const content = await page.getTextContent();
+      const text = content.items
+        .map((item) => ("str" in item ? item.str : " "))
+        .join(" ")
+        .replace(/\s+/g, " ")
+        .trim();
+
+      pages.push(text);
+    }
+
+    return {
+      source: file.name,
+      text: pages.filter(Boolean).join("\n\n"),
+      pages: reading.numPages,
+    };
+  } finally {
+    // The loading task owns the worker: destroying it releases the PDF too.
+    await task.destroy().catch(() => undefined);
+  }
+}
+
+/**
+ * A pasted or uploaded note as text.
+ *
+ * `.txt`, `.md` and `.pdf` are read here. A PDF's page text is extracted by
+ * PDF.js, so the note is always what the file actually says — and its page
+ * count is the file's own rather than an estimate from the word count.
+ */
+export async function readNote(file: File): Promise<NoteDraft> {
+  if (file.size > NOTE_MAX_BYTES) {
+    throw new Error(
+      `That note is larger than ${NOTE_MAX_BYTES / (1024 * 1024)} MB. Upload it in smaller parts.`,
+    );
+  }
+
+  if (NOTE_PDF_FILE.test(file.name) || file.type === "application/pdf") {
+    return readPdfNote(file);
+  }
+
+  if (!NOTE_TEXT_FILE.test(file.name)) {
+    throw new Error("Only .txt, .md and .pdf notes can be read here. Paste the text instead.");
   }
 
   return { source: file.name, text: await file.text() };
 }
 
 /** One workspace with a note added to its index: one more document, its pages counted. */
-export function addNote(workspace: Workspace, note: { source: string; words: number }): Workspace {
+export function addNote(
+  workspace: Workspace,
+  note: { source: string; words: number; pages?: number },
+): Workspace {
   return {
     ...workspace,
     documents: workspace.documents + 1,
-    pages: workspace.pages + estimatePages(note.words),
+    pages: workspace.pages + (note.pages ?? estimatePages(note.words)),
     opened: "Just now",
     source: note.source,
   };

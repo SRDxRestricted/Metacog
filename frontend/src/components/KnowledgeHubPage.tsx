@@ -25,6 +25,8 @@ export function KnowledgeHubPage() {
   const [noteTarget, setNoteTarget] = useState("");
   const [noteSource, setNoteSource] = useState("");
   const [noteText, setNoteText] = useState("");
+  const [noteFilePages, setNoteFilePages] = useState<number | null>(null);
+  const [noteReading, setNoteReading] = useState(false);
   const [noteError, setNoteError] = useState<string | null>(null);
   const [noteSaved, setNoteSaved] = useState<{
     id: string;
@@ -48,7 +50,7 @@ export function KnowledgeHubPage() {
   ];
 
   const noteWords = countWords(noteText);
-  const notePages = estimatePages(noteWords);
+  const notePages = noteFilePages ?? estimatePages(noteWords);
 
   const openForm = () => {
     setUploading(false);
@@ -73,6 +75,8 @@ export function KnowledgeHubPage() {
     setUploading(false);
     setNoteSource("");
     setNoteText("");
+    setNoteFilePages(null);
+    setNoteReading(false);
     setNoteError(null);
   };
 
@@ -85,13 +89,28 @@ export function KnowledgeHubPage() {
     }
 
     setNoteError(null);
+    setNoteReading(true);
 
     try {
       const draft = await readNote(file);
+
+      if (!draft.text.trim()) {
+        setNoteSource("");
+        setNoteText("");
+        setNoteFilePages(null);
+        setNoteError(
+          "No text could be read from that file — a scanned PDF is pages of images. Export a text PDF, or paste the notes in.",
+        );
+        return;
+      }
+
       setNoteSource(draft.source);
       setNoteText(draft.text);
+      setNoteFilePages(draft.pages ?? null);
     } catch (error) {
       setNoteError(error instanceof Error ? error.message : "That note could not be read.");
+    } finally {
+      setNoteReading(false);
     }
   };
 
@@ -106,11 +125,13 @@ export function KnowledgeHubPage() {
     }
 
     const source = noteSource.trim() || "pasted note";
-    const pages = estimatePages(countWords(text));
+    const pages = noteFilePages ?? estimatePages(countWords(text));
 
     setWorkspaces((current) =>
       current.map((workspace) =>
-        workspace.id === target.id ? addNote(workspace, { source, words: countWords(text) }) : workspace,
+        workspace.id === target.id
+          ? addNote(workspace, { source, words: countWords(text), pages })
+          : workspace,
       ),
     );
     setNoteSaved({ id: target.id, source, title: target.title, pages });
@@ -238,8 +259,9 @@ export function KnowledgeHubPage() {
                 </p>
 
                 <p className="mt-3 max-w-[58ch] text-[13px] leading-relaxed text-taupe">
-                  Notes go into one subject and are counted with its documents. Text files only:
-                  a .txt or .md note is read here, and anything else has to be pasted in.
+                  Notes go into one subject and are counted with its documents. A .txt, .md or
+                  .pdf file is read here — a PDF's pages are counted as the file has them — or
+                  paste the text in below.
                 </p>
 
                 <label className="mt-4 flex flex-col gap-2">
@@ -269,12 +291,14 @@ export function KnowledgeHubPage() {
                   <input
                     id={noteInputId}
                     type="file"
-                    accept=".txt,.md,.markdown,text/plain,text/markdown"
+                    accept=".txt,.md,.markdown,.pdf,text/plain,text/markdown,application/pdf"
                     onChange={(event) => void onNoteFile(event)}
                     className="sr-only"
                   />
                   <span className="min-w-0 truncate font-mono text-[9px] uppercase tracking-[0.2em] text-taupe">
-                    {noteSource || "no file chosen — paste below"}
+                    {noteReading
+                      ? "reading…"
+                      : noteSource || "no file chosen — paste below"}
                   </span>
                 </div>
 
@@ -287,6 +311,7 @@ export function KnowledgeHubPage() {
                     onChange={(event) => {
                       setNoteText(event.target.value);
                       setNoteSource("");
+                      setNoteFilePages(null);
                     }}
                     rows={6}
                     placeholder="Paste the notes you want this subject to answer from…"
@@ -295,7 +320,7 @@ export function KnowledgeHubPage() {
                 </label>
 
                 {noteError ? (
-                  <p className="mt-3 font-mono text-[10px] uppercase tracking-[0.2em] text-cream">
+                  <p className="mt-3 max-w-[58ch] font-mono text-[10px] uppercase tracking-[0.16em] leading-relaxed text-cream">
                     {noteError}
                   </p>
                 ) : null}
@@ -303,15 +328,18 @@ export function KnowledgeHubPage() {
                 <div className="mt-5 flex flex-wrap items-center gap-x-6 gap-y-3">
                   <button
                     type="submit"
-                    disabled={!noteText.trim() || !noteTarget}
+                    disabled={!noteText.trim() || !noteTarget || noteReading}
                     className="bg-cream px-5 py-3 font-mono text-[10px] uppercase tracking-[0.26em] text-ink transition-colors duration-300 hover:bg-linen disabled:cursor-not-allowed disabled:bg-cream/40"
                   >
                     Add to subject
                   </button>
 
                   <span className="font-mono text-[9px] uppercase tracking-[0.22em] text-taupe">
-                    {noteWords} {noteWords === 1 ? "word" : "words"} · about {notePages}{" "}
-                    {notePages === 1 ? "page" : "pages"}
+                    {noteReading ? "reading the file…" : <>
+                      {noteWords} {noteWords === 1 ? "word" : "words"} ·{" "}
+                      {noteFilePages === null ? "about " : ""}
+                      {notePages} {notePages === 1 ? "page" : "pages"}
+                    </>}
                   </span>
 
                   <button
