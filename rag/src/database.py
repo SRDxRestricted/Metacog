@@ -60,6 +60,7 @@ from sqlalchemy import (
     CheckConstraint,
     Computed,
     DateTime,
+    Double,
     ForeignKey,
     Index,
     Integer,
@@ -81,8 +82,10 @@ __all__ = [
     "Base",
     "CHAT_MESSAGES_TABLE",
     "CHAT_MESSAGE_ROLES",
+    "CHAT_MESSAGE_SOURCES_TABLE",
     "CHAT_SESSIONS_TABLE",
     "ChatMessageRecord",
+    "ChatMessageSourceRecord",
     "ChatSessionRecord",
     "ChunkRecord",
     "DEFAULT_DOCUMENT_STATUS",
@@ -143,6 +146,9 @@ CHAT_SESSIONS_TABLE = "chat_sessions"
 
 #: Table holding one row per message in a chat session.
 CHAT_MESSAGES_TABLE = "chat_messages"
+
+#: Table joining a chat message to the chunks its answer was grounded in.
+CHAT_MESSAGE_SOURCES_TABLE = "chat_message_sources"
 
 #: Roles a message may carry. These are the names the application already uses:
 #: ``src/llm_service.py`` sends ``{"role": "system"|"user"}`` and reads the
@@ -1008,11 +1014,144 @@ class ChatMessageRecord(Base):
         "ChatSessionRecord",
         back_populates="messages",
     )
+    # Reverse side of ``ChatMessageSourceRecord.message``; no column, no DDL.
+    # A citation has no meaning without the answer it belongs to, so the
+    # collection is delete-orphan, like ``ChatSessionRecord.messages``.
+    sources: Mapped[list[ChatMessageSourceRecord]] = relationship(
+        "ChatMessageSourceRecord",
+        back_populates="message",
+        cascade="all, delete-orphan",
+    )
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return (
             f"<ChatMessageRecord {self.id!s} session={self.session_id!s} "
             f"role={self.role!r} chars={len(self.content or '')}>"
+        )
+
+
+class ChatMessageSourceRecord(Base):
+    """One chunk an assistant turn was grounded in, with its retrieval scores.
+
+    The evidence behind an answer. A message in :data:`CHAT_MESSAGES_TABLE`
+    stores the text the model wrote; this table records *which chunks the model
+    was given* and *how each one ranked*, so an answer can be audited (or its
+    citations re-checked) long after the request is gone.
+
+    Design notes
+    ------------
+    * **The primary key is ``(message_id, chunk_id)``.** A source row is a
+      *fact about a pair*, not an object with its own identity: "message M used
+      chunk C". No surrogate ``id`` is needed, and the composite key states the
+      rule the data must obey — one message cannot cite the same chunk twice,
+      because listing the same chunk twice would be the same evidence counted
+      twice in a ranking. A repeated insert is rejected by the database instead
+      of producing a duplicate row that every read would have to de-duplicate.
+    * **``chunk_id`` is a ``BIGINT`` referencing ``chunks.id`` — not
+      ``chunks.chunk_id``.** ``chunks`` has both: a ``BIGINT`` surrogate primary
+      key and a separate ``VARCHAR(255)`` ``chunk_id`` that is the readable
+      citation handle (``document_id:page_number:chunk_index``, unique).
+      The surrogate is what this FK must point at: it is the stable key an
+      index join uses, while the citation string is *content* (it can be
+      rebuilt from the chunk's own columns) and is what appears in the answer
+      text. The application's :class:`~src.answer_generator.AnswerSource`
+      carries the string ``chunk_id``, so the writer resolves it to
+      ``chunks.id`` through ``uq_chunks_chunk_id`` when it records sources.
+      Nothing about ``chunks`` changes: its primary key, ``VECTOR(384)``
+      embedding, generated ``TSVECTOR``, HNSW and GIN indexes stay exactly as
+      they are, and this table only reads them.
+    * **Both foreign keys cascade, and only the association is lost.** This is
+      the case the design asks about: a source row is a *link*, not the data on
+      either end. Deleting an assistant message (or its session) therefore
+      drops its links — they are part of that answer — without touching the
+      chunks. Deleting a chunk (a document is re-ingested, which deletes and
+      rewrites its chunks) drops the links pointing at it without touching the
+      answers: with ``NO ACTION``, ordinary re-ingestion would fail while any
+      chat still cited an old chunk, which would break retrieval rather than
+      protect it. The cost is acknowledged: after a re-ingest a stored answer
+      keeps its text but loses the row that proved which chunk it came from.
+      If an audit trail must outlive re-ingestion, the durable copy belongs in
+      ``chat_messages.metadata`` (document id, page, quoted span) — a snapshot,
+      not a second foreign key.
+    * **``rank`` is nullable, 1-based, and the reranked position.** It mirrors
+      :attr:`~src.answer_generator.AnswerSource.rank`, the position among the
+      chunks actually supplied to the model (1 = best). Nullable because a
+      source can be recorded without a ranking (a code path that only knows
+      retrieval), and a 0 default would invent a position that does not exist.
+    * **``hybrid_score`` is the stage-6 fused score.** It is the value
+      :class:`~src.hybrid_retriever.HybridRetriever` puts in
+      :attr:`~src.retriever.RetrievedChunk.similarity` — the reciprocal-rank-
+      fusion sum, ``Σ 1/(60 + rank)`` over the branches that found the chunk —
+      which :class:`~src.answer_generator.AnswerSource` exposes as
+      ``retrieval_score``. Named for the stage that produced it. It is
+      **comparable only within one question**: it is built from positions, not
+      distances, so it means "this chunk beat that one for this query" and
+      never "this chunk is 0.03 relevant" across queries.
+    * **``rerank_score`` is the stage-7 cross-encoder logit.** Unbounded and
+      not a probability; it is only meaningful against the other candidates of
+      the same question. Both scores are ``double precision``: they are
+      computed in Python floats, and float8 is exact for what was computed, so
+      no rounding is added at the database. They are nullable because a
+      retrieval-only write path has no rerank score, and a chunk can be stored
+      from the fused list before reranking.
+    * **``ix_chat_message_sources_chunk_id`` is the only extra index.** The
+      primary key already indexes ``(message_id, chunk_id)``, and its leading
+      column serves every "sources of this message" read and the message-side
+      cascade, so a separate ``message_id`` index would be pure duplicate
+      write cost. Lookups by chunk — "which answers cited this chunk", the
+      chunk-side cascade — have no usable index otherwise, hence this one.
+    * **No own ``created_at``.** The turn already carries the time; a source row
+      is written in the same transaction as its message, so a second timestamp
+      would only be able to disagree with it.
+    """
+
+    __tablename__ = CHAT_MESSAGE_SOURCES_TABLE
+    __table_args__ = (
+        Index("ix_chat_message_sources_chunk_id", "chunk_id"),
+    )
+
+    message_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey(
+            "chat_messages.id",
+            name="fk_chat_message_sources_message_id_chat_messages",
+            ondelete="CASCADE",
+        ),
+        primary_key=True,
+    )
+    chunk_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey(
+            "chunks.id",
+            name="fk_chat_message_sources_chunk_id_chunks",
+            ondelete="CASCADE",
+        ),
+        primary_key=True,
+    )
+    #: 1-based position among the chunks supplied to the model; NULL if unranked.
+    rank: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    #: Stage-6 RRF fused score, comparable only within one question.
+    hybrid_score: Mapped[float | None] = mapped_column(Double, nullable=True)
+    #: Stage-7 cross-encoder logit, comparable only within one question.
+    rerank_score: Mapped[float | None] = mapped_column(Double, nullable=True)
+
+    message: Mapped[ChatMessageRecord] = relationship(
+        "ChatMessageRecord",
+        back_populates="sources",
+    )
+    # One-directional on purpose: the retrieval pipeline never navigates from a
+    # chunk to the chats that cited it, so ``ChunkRecord`` is left untouched.
+    # ``passive_deletes="all"`` leaves the delete to the database's CASCADE;
+    # without it the ORM would try to null a primary-key column first.
+    chunk: Mapped[ChunkRecord] = relationship(
+        "ChunkRecord",
+        passive_deletes="all",
+    )
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return (
+            f"<ChatMessageSourceRecord message={self.message_id!s} "
+            f"chunk={self.chunk_id} rank={self.rank}>"
         )
 
 
