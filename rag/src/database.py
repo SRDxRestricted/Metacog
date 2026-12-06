@@ -79,7 +79,10 @@ from src.embedding_service import EMBEDDING_DIMENSION
 
 __all__ = [
     "Base",
+    "CHAT_MESSAGES_TABLE",
+    "CHAT_MESSAGE_ROLES",
     "CHAT_SESSIONS_TABLE",
+    "ChatMessageRecord",
     "ChatSessionRecord",
     "ChunkRecord",
     "DEFAULT_DOCUMENT_STATUS",
@@ -137,6 +140,24 @@ DEFAULT_DOCUMENT_STATUS = "pending"
 
 #: Table holding one row per chat conversation inside a workspace.
 CHAT_SESSIONS_TABLE = "chat_sessions"
+
+#: Table holding one row per message in a chat session.
+CHAT_MESSAGES_TABLE = "chat_messages"
+
+#: Roles a message may carry. These are the names the application already uses:
+#: ``src/llm_service.py`` sends ``{"role": "system"|"user"}`` and reads the
+#: reply from ``choices[0].message`` with ``role == "assistant"``, so the stored
+#: vocabulary is the OpenAI chat-completions one. The frontend's
+#: ``ChatMessage.role`` is ``"user" | "ai"`` — ``"ai"`` is a display alias for
+#: ``"assistant"``, mapped at the API boundary; storing two spellings of the
+#: same turn would make every transcript query need a ``CASE``.
+#:
+#: There is deliberately **no CHECK constraint** on this column. The wire format
+#: has more roles than this application sends today (``tool``, ``function``, and
+#: provider-specific ones), and the table's job is to record what was said, not
+#: to decide which roles an endpoint may emit. Enforcing a closed set here would
+#: turn adding a role into an ``ALTER TABLE`` with a full validation scan.
+CHAT_MESSAGE_ROLES = ("system", "user", "assistant")
 
 #: Table holding one row per ingestion attempt for a document.
 DOCUMENT_INGESTION_JOBS_TABLE = "document_ingestion_jobs"
@@ -884,10 +905,114 @@ class ChatSessionRecord(Base):
         back_populates="chat_sessions",
     )
 
+    # Reverse side of ``ChatMessageRecord.session``. No column, so no DDL.
+    # ``cascade="all, delete-orphan"`` matches ``documents.ingestion_jobs``: a
+    # message has no meaning outside its session, so the ORM deletes the turns
+    # with their header, and the database does the same on its own (the foreign
+    # key is ON DELETE CASCADE) when a row is removed without the ORM.
+    messages: Mapped[list[ChatMessageRecord]] = relationship(
+        "ChatMessageRecord",
+        back_populates="session",
+        cascade="all, delete-orphan",
+    )
+
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return (
             f"<ChatSessionRecord {self.id!s} workspace={self.workspace_id!s} "
             f"title={self.title!r}>"
+        )
+
+
+class ChatMessageRecord(Base):
+    """One turn in a chat session: who spoke, what was said, and by which model.
+
+    Design notes
+    ------------
+    * **``session_id`` owns the row.** ``ON DELETE CASCADE``, the same rule
+      ``document_ingestion_jobs`` uses for the same reason: a message is not
+      data in its own right, it is the *content of one session*. It has no
+      meaning once the session is gone and must never be the thing that makes a
+      chat undeletable — with ``NO ACTION`` here, a session could never be
+      removed until every turn was deleted by hand, which no caller would do.
+      This does **not** cascade any further up: ``chat_sessions`` itself is
+      ``NO ACTION`` from ``workspaces``/``users``, so deleting a workspace is
+      still refused while conversations exist. Chat history is only ever lost
+      when a session is deleted deliberately.
+    * **``role`` is a free ``varchar(50)``, not a CHECK.** The stored values are
+      :data:`CHAT_MESSAGE_ROLES` — ``system``, ``user``, ``assistant`` — which
+      are the names ``src/llm_service.py`` already puts on the wire. The column
+      is left open because the chat-completions format has roles this
+      application does not send yet (``tool``, ``function``, provider-specific
+      ones); a CHECK would turn adding one into an ``ALTER TABLE`` with a full
+      table scan. The frontend's ``"ai"`` is a display alias for
+      ``"assistant"`` and is mapped at the API boundary rather than stored as a
+      second spelling.
+    * **``content`` is TEXT and is the message itself.** Not JSONB, not a
+      varchar: an answer can be long, and PostgreSQL's unlimited ``text`` and
+      ``varchar`` have identical performance, so the length limit would only
+      ever truncate an answer. It is NOT NULL because a turn with no text is
+      not a turn.
+    * **``metadata`` is for facts about the turn, not the text.** Token counts,
+      latency, finish reason, retry count, a citation-verification flag — things
+      that differ per provider call. Keeping them here instead of adding a
+      column each is the same reasoning as ``documents.metadata``. The Python
+      attribute is ``msg_metadata`` so it does not shadow ``Base.metadata``; the
+      database column is still ``metadata``.
+    * **``model_name`` is nullable on purpose.** A user or system turn was not
+      produced by a model, so writing a value there would be a lie; only
+      ``assistant`` turns carry one. It is stored per message rather than per
+      session because a long conversation can outlive a model change, and then
+      the transcript still says which model wrote which answer.
+    * **``created_at`` orders a transcript.** NOT NULL timestamptz with a server
+      default, and ``ix_chat_messages_session_id`` makes "these messages" cheap;
+      ordering by ``created_at`` within one session is then a small sort. No
+      ``updated_at``: chat history is append-only in this design, and an edited
+      answer would be a new row (or a deliberate future migration), not a
+      silently rewritten one.
+    """
+
+    __tablename__ = CHAT_MESSAGES_TABLE
+    __table_args__ = (Index("ix_chat_messages_session_id", "session_id"),)
+
+    id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        primary_key=True,
+        server_default=text("gen_random_uuid()"),
+    )
+    session_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey(
+            "chat_sessions.id",
+            name="fk_chat_messages_session_id_chat_sessions",
+            ondelete="CASCADE",
+        ),
+        nullable=False,
+    )
+    #: One of :data:`CHAT_MESSAGE_ROLES`; no CHECK, so new wire roles need no
+    #: migration.
+    role: Mapped[str] = mapped_column(String(50), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    #: The model that wrote an ``assistant`` turn; NULL for user/system turns.
+    model_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # Column is ``metadata``; the attribute avoids clashing with Base.metadata.
+    msg_metadata: Mapped[dict | None] = mapped_column(
+        "metadata", JSONB, nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=text("CURRENT_TIMESTAMP"),
+        nullable=False,
+    )
+
+    session: Mapped[ChatSessionRecord] = relationship(
+        "ChatSessionRecord",
+        back_populates="messages",
+    )
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return (
+            f"<ChatMessageRecord {self.id!s} session={self.session_id!s} "
+            f"role={self.role!r} chars={len(self.content or '')}>"
         )
 
 
