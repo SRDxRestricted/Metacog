@@ -115,7 +115,9 @@ __all__ = [
     "QuizAttemptRecord",
     "QuizQuestionSourceRecord",
     "QUIZZES_TABLE",
+    "TOPIC_MASTERY_TABLE",
     "TOPICS_TABLE",
+    "TopicMasteryRecord",
     "TopicRecord",
     "QUIZ_STATUSES",
     "QuestionRecord",
@@ -225,6 +227,9 @@ QUIZ_ATTEMPT_ANSWERS_TABLE = "quiz_attempt_answers"
 
 #: Table holding one row per topic in the study taxonomy.
 TOPICS_TABLE = "topics"
+
+#: Table holding one row per (workspace, user, topic) mastery figure.
+TOPIC_MASTERY_TABLE = "topic_mastery"
 
 #: Attempt states: ``in_progress`` (started, no score yet), ``submitted``
 #: (answers handed in, scoring may still be writing), ``abandoned`` (left and
@@ -484,6 +489,13 @@ class UserRecord(Base):
         passive_deletes="all",
     )
 
+    # Reverse side of ``TopicMasteryRecord.user``; no column, so no DDL.
+    topic_mastery: Mapped[list[TopicMasteryRecord]] = relationship(
+        "TopicMasteryRecord",
+        back_populates="user",
+        passive_deletes="all",
+    )
+
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return f"<UserRecord {self.id!s} {self.email!r}>"
 
@@ -562,6 +574,13 @@ class WorkspaceRecord(Base):
     quizzes: Mapped[list[QuizRecord]] = relationship(
         "QuizRecord",
         back_populates="workspace",
+    )
+
+    # Reverse side of ``TopicMasteryRecord.workspace``; no column, so no DDL.
+    topic_mastery: Mapped[list[TopicMasteryRecord]] = relationship(
+        "TopicMasteryRecord",
+        back_populates="workspace",
+        passive_deletes="all",
     )
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
@@ -2181,10 +2200,170 @@ class TopicRecord(Base):
         cascade="all, delete-orphan",
         passive_deletes=True,
     )
+    # Reverse side of ``TopicMasteryRecord.topic``; no column, so no DDL. No
+    # cascade: mastery is a record of a person's performance, so the database
+    # refuses to delete a topic that still has mastery rows.
+    mastery: Mapped[list[TopicMasteryRecord]] = relationship(
+        "TopicMasteryRecord",
+        back_populates="topic",
+        passive_deletes="all",
+    )
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         parent = "-" if self.parent_topic_id is None else str(self.parent_topic_id)
         return f"<TopicRecord {self.id!s} name={self.name!r} parent={parent}>"
+
+
+class TopicMasteryRecord(Base):
+    """How well one user knows one topic inside one workspace.
+
+    The join of the three things that scope a skill: a person, a workspace and a
+    subject. It stores the two numbers the rest of module 5 reads — how much of
+    the topic is mastered (0…1) and how much evidence there is for that figure
+    (``confidence``) — and it deliberately stores **no formula**.
+
+    Design notes
+    ------------
+    * **Mastery is per user *and* per workspace.** The same person can be strong
+      on "Backpropagation" in a machine-learning workspace and hold a different
+      figure in another, because mastery is computed from that workspace's
+      material. The user alone would collapse the two; the topic alone would
+      collapse every person into one row.
+    * **``mastery_score`` is ``NUMERIC(5,4)`` in 0…1, NOT float.** It is a
+      normalised proportion, and a proportion compared against thresholds ("has
+      this reached 0.8000?") must be exact: binary floating point cannot store
+      0.1 or 0.8 precisely, so sums of 0.1 steps drift and an equality test at a
+      boundary fails for no reason. ``numeric(5,4)`` holds four decimal places
+      exactly — enough resolution for a score whose difference below 0.0001 is
+      meaningless — and ``ck_topic_mastery_mastery_score_range`` keeps it inside
+      the closed interval so out-of-range values cannot be stored at all.
+    * **There is deliberately no mastery formula here, and none is invented.**
+      Nothing in the codebase computes mastery today: the quiz tables record
+      ``quiz_attempts.score`` / ``max_score`` (exact decimals) and per-answer
+      ``marks_awarded``, and ``frontend/src/lib/skills.ts`` derives a 0-100
+      display rating from localStorage sessions. How those become a 0…1 mastery
+      figure — latest attempt, best attempt, recency-weighted decay, an average
+      over answers — is a product decision that belongs to the aggregator that
+      writes this row, with its own code and tests. Baking one into a DEFAULT or
+      a trigger would silently pick a policy for every caller.
+    * **``confidence`` is separate and nullable.** It answers a different
+      question — "how much evidence is behind ``mastery_score``" — so a single
+      strong attempt and ten consistent ones can report the same mastery with
+      different confidence. Nullable because it may simply be unknown until an
+      aggregator computes it, and ``0`` would claim "no evidence" as a measured
+      fact. Same ``numeric(5,4)`` and the same 0…1 check.
+    * **``mastery_score`` defaults to 0**, so a row created the moment a topic is
+      attached starts at "nothing mastered" rather than NULL, which is the
+      honest reading of a fresh record. A row that is only created once evidence
+      exists can set its own value.
+    * **One row per (workspace, user, topic).** ``uq_topic_mastery_workspace_
+      user_topic`` makes that true in the database: an aggregate that runs twice,
+      or two requests racing, produce one row that is updated rather than two
+      rows whose values disagree — which would make "my mastery" ambiguous. The
+      write is therefore an upsert on this key.
+    * **Both ``updated_at`` and the absence of ``created_at``.** The row is a
+      running figure, not an event: the only time that matters is when it was
+      last recomputed, and it is rewritten explicitly by the aggregator (no
+      trigger — the same rule as ``quizzes`` and ``documents``).
+    * **All three foreign keys are ``NO ACTION``.** Mastery and confidence are
+      the product's record of a person's progress: deleting a workspace, a user
+      or a topic that still has mastery rows is refused rather than cascading,
+      so a cleanup cannot silently erase someone's progress. Clearing them is a
+      deliberate statement. (``users.id`` itself still cascades from
+      ``auth.users``, so an auth user with mastery is refused too — the same
+      guard as workspaces, documents and attempts.)
+    * **Indexes.** The unique key's leading column serves "mastery in this
+      workspace" and is not duplicated as its own index. ``user_id`` ("my
+      mastery across workspaces") and ``topic_id`` ("everyone's mastery of this
+      topic") each need one, because PostgreSQL does not index foreign keys and
+      neither column is a prefix of the unique key.
+    """
+
+    __tablename__ = TOPIC_MASTERY_TABLE
+    __table_args__ = (
+        UniqueConstraint(
+            "workspace_id",
+            "user_id",
+            "topic_id",
+            name="uq_topic_mastery_workspace_user_topic",
+        ),
+        CheckConstraint(
+            "mastery_score >= 0 AND mastery_score <= 1",
+            name="ck_topic_mastery_mastery_score_range",
+        ),
+        CheckConstraint(
+            "confidence IS NULL OR (confidence >= 0 AND confidence <= 1)",
+            name="ck_topic_mastery_confidence_range",
+        ),
+        Index("ix_topic_mastery_user_id", "user_id"),
+        Index("ix_topic_mastery_topic_id", "topic_id"),
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        primary_key=True,
+        server_default=text("gen_random_uuid()"),
+    )
+    workspace_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey(
+            "workspaces.id",
+            name="fk_topic_mastery_workspace_id_workspaces",
+            ondelete="NO ACTION",
+        ),
+        nullable=False,
+    )
+    user_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey(
+            "users.id",
+            name="fk_topic_mastery_user_id_users",
+            ondelete="NO ACTION",
+        ),
+        nullable=False,
+    )
+    topic_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey(
+            "topics.id",
+            name="fk_topic_mastery_topic_id_topics",
+            ondelete="NO ACTION",
+        ),
+        nullable=False,
+    )
+    #: 0…1; written by the mastery aggregator, never computed by the database.
+    mastery_score: Mapped[Decimal] = mapped_column(
+        Numeric(5, 4),
+        nullable=False,
+        server_default=text("0"),
+    )
+    #: 0…1 or NULL; how much evidence stands behind ``mastery_score``.
+    confidence: Mapped[Decimal | None] = mapped_column(Numeric(5, 4), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=text("CURRENT_TIMESTAMP"),
+        nullable=False,
+    )
+
+    workspace: Mapped[WorkspaceRecord] = relationship(
+        "WorkspaceRecord",
+        back_populates="topic_mastery",
+    )
+    user: Mapped[UserRecord] = relationship(
+        "UserRecord",
+        back_populates="topic_mastery",
+    )
+    topic: Mapped[TopicRecord] = relationship(
+        "TopicRecord",
+        back_populates="mastery",
+    )
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return (
+            f"<TopicMasteryRecord workspace={self.workspace_id!s} "
+            f"user={self.user_id!s} topic={self.topic_id!s} "
+            f"score={self.mastery_score}>"
+        )
 
 
 # --------------------------------------------------------------------------- #
