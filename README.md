@@ -125,9 +125,10 @@ claim it is about. It returns `{"followup": null}` when the answer is sound,
 the same probe was already asked, or a claimed hesitation nothing supports —
 it never invents a question to fill the silence. The quote behind a probe is
 checked against the transcript, so a follow-up that quotes words the candidate
-never said is a 502 rather than a question. In the studio, *Ask a follow-up*
-inserts the question right after the answer it belongs to and steps into it;
-one follow-up per answer, and the loop still ends when you say it does.
+never said is a 502 rather than a question. In the studio, an answer that is wrong, weak or hedged raises its follow-up the
+moment it is finished, and the loop steps into it before the next planned
+question; a sound answer raises nothing and the loop moves on. One follow-up
+per answer, and the loop still ends when you say it does.
 
 An answer is recorded in the browser (`MediaRecorder`) and transcribed by the
 API, not by the browser's own `SpeechRecognition`: that service ended the

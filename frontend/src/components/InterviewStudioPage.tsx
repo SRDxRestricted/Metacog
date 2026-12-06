@@ -770,10 +770,15 @@ function LiveInterview({
   const [typing, setTyping] = useState(false);
   const [grading, setGrading] = useState(false);
   const [gradingFailed, setGradingFailed] = useState(false);
-  const [probing, setProbing] = useState(false);
+  // The question whose answer is being read for a follow-up, so the loop can
+  // wait for that read instead of moving past it.
+  const [reading, setReading] = useState<string | null>(null);
   // One follow-up per answer: kept above the question reset, so the same
   // answer is never probed twice as the loop moves back and forth.
   const [probed, setProbed] = useState<Record<string, true>>({});
+  // The answer text last read, per question: an unchanged answer is not read
+  // twice, but a re-recorded or re-typed one is read again.
+  const reviewed = useRef<Record<string, string>>({});
   const [voiceName, setVoiceName] = useState(() => readVoiceName() ?? "");
   const [voiceList, setVoiceList] = useState<VoiceChoice[]>([]);
   const recorder = useRef<AnswerRecorder | null>(null);
@@ -1061,65 +1066,90 @@ function LiveInterview({
   };
 
   /**
-   * Ask the one follow-up this answer deserves, and step into it.
+   * Read every answer, and ask the follow-up it earns without being asked to.
    *
-   * The follow-up is inserted right after this question, so answering it is
-   * the next thing that happens. "Next question" still moves on when the API
-   * has nothing to probe, so a follow-up never blocks the loop.
+   * This is not an option the candidate can skip: an answer that is wrong,
+   * weak or hedged raises its follow-up the moment it is finished, and "Next
+   * question" waits for the read, so the probe always comes first. A sound
+   * answer earns nothing and the loop moves on as before. A typed answer
+   * settles for a moment first, so the read fires on the answer rather than on
+   * every keystroke.
    */
-  const askFollowup = async () => {
-    if (!entry || probing || entry.stats.empty || probed[question.id]) {
+  useEffect(() => {
+    if (!entry || entry.stats.empty || question.followup || listening) {
       return;
     }
 
     const questionId = question.id;
+    const given = entry.text;
+
+    if (probed[questionId] || reviewed.current[questionId] === given) {
+      return;
+    }
+
     const asked = questions
       .filter((row) => row.followup)
       .map((row) => row.text);
 
-    setProbing(true);
-    setNotice("");
+    setReading(questionId);
 
-    const result = await requestFollowup({
-      question: question.text,
-      focus: question.focus,
-      answer: entry.text,
-      stats: entry.stats,
-      role: focus.role,
-      subject: focus.subject,
-      asked,
-    });
+    const id = window.setTimeout(
+      () => {
+        void (async () => {
+          reviewed.current[questionId] = given;
+          setNotice("");
 
-    setProbing(false);
+          const result = await requestFollowup({
+            question: question.text,
+            focus: question.focus,
+            answer: given,
+            stats: entry.stats,
+            role: focus.role,
+            subject: focus.subject,
+            asked,
+          });
 
-    if (result.status === "failed") {
-      setNotice(
-        (await apiReachable())
-          ? "The follow-up is unavailable right now."
-          : API_DOWN,
-      );
-      return;
-    }
+          setReading(null);
 
-    if (result.status === "none") {
-      setNotice("That answer leaves nothing worth probing.");
-      return;
-    }
+          if (result.status === "failed") {
+            // Nothing was read, so the answer is left free to be read again.
+            delete reviewed.current[questionId];
+            setNotice(
+              (await apiReachable())
+                ? "The follow-up is unavailable right now. Your answer is still kept."
+                : API_DOWN,
+            );
+            return;
+          }
 
-    setProbed((current) => ({ ...current, [questionId]: true }));
-    onFollowup(
-      {
-        id: `follow-${questionId}-${Date.now().toString(36)}`,
-        focus: `Follow-up · ${result.followup.kind}`,
-        text: result.followup.text,
-        followup: true,
+          if (result.status === "none") {
+            setNotice("That answer holds. There is nothing to probe.");
+            return;
+          }
+
+          setProbed((current) => ({ ...current, [questionId]: true }));
+          onFollowup(
+            {
+              id: `follow-${questionId}-${Date.now().toString(36)}`,
+              focus: `Follow-up · ${result.followup.kind}`,
+              text: result.followup.text,
+              followup: true,
+            },
+            questionId,
+          );
+
+          // The follow-up is the next question, so the loop steps into it.
+          setIndex((value) => value + 1);
+        })();
       },
-      questionId,
+      composing ? 1600 : 200,
     );
 
-    // The follow-up is the next question, so the loop steps into it.
-    setIndex((value) => value + 1);
-  };
+    return () => {
+      window.clearTimeout(id);
+      setReading(null);
+    };
+  }, [entry, question, listening, composing, probed, focus, questions, onFollowup]);
 
   const captureLabel =
     status === "starting"
@@ -1412,15 +1442,14 @@ function LiveInterview({
             </button>
           ) : null}
 
-          {entry && !listening && !entry.stats.empty && !probed[question.id] ? (
-            <button
-              type="button"
-              onClick={() => void askFollowup()}
-              disabled={probing}
-              className="mt-3 border border-sand/40 px-3 py-2 font-mono text-[8px] uppercase tracking-[0.22em] text-cream transition-colors duration-300 hover:border-cream/70 hover:bg-cream/10 disabled:cursor-not-allowed disabled:border-sand/20 disabled:text-slate"
-            >
-              {probing ? "Reading your answer…" : "Ask a follow-up"}
-            </button>
+          {reading === question.id ? (
+            <p className="mt-3 flex items-center gap-2 font-mono text-[8px] uppercase tracking-[0.24em] text-sand">
+              <span
+                aria-hidden="true"
+                className="h-1.5 w-1.5 animate-pulse rounded-full bg-sand"
+              />
+              Reading your answer · a flawed one earns its follow-up
+            </p>
           ) : null}
 
           {verdict ? (
@@ -1494,9 +1523,15 @@ function LiveInterview({
                 onClick={() =>
                   setIndex((value) => Math.min(value + 1, questions.length - 1))
                 }
-                className="group inline-flex items-center gap-3 bg-cream px-4 py-3 font-mono text-[9px] uppercase tracking-[0.24em] text-ink transition-colors duration-300 hover:bg-linen sm:px-5"
+                disabled={reading !== null}
+                title={
+                  reading !== null
+                    ? "Your answer is being read for a follow-up"
+                    : undefined
+                }
+                className="group inline-flex items-center gap-3 bg-cream px-4 py-3 font-mono text-[9px] uppercase tracking-[0.24em] text-ink transition-colors duration-300 hover:bg-linen disabled:cursor-not-allowed disabled:bg-sand/40 sm:px-5"
               >
-                Next question
+                {reading !== null ? "Reading your answer…" : "Next question"}
                 <span
                   aria-hidden="true"
                   className="transition-transform duration-500 group-hover:translate-x-1"

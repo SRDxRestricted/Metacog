@@ -36,6 +36,7 @@
 
 export type SpeakOptions = {
   rate?: number;
+  pitch?: number;
   onStart?: () => void;
   onEnd?: () => void;
   onError?: () => void;
@@ -50,7 +51,9 @@ const PREFERENCE_KEY = "metacog.interview.voice";
 
 const VOICE_KEY = "metacog.interview.voiceName";
 
-const DEFAULT_RATE = 0.95;
+const DEFAULT_RATE = 0.92;
+
+const DEFAULT_PITCH = 1.0;
 
 /** Names that sound more like a person than a synthesiser. */
 const PREFERRED_VOICES =
@@ -73,7 +76,7 @@ function scoreVoice(voice: SpeechSynthesisVoice): number {
   }
 
   if (PREFERRED_VOICES.test(voice.name)) {
-    score += 4;
+    score += 6;
   }
 
   if (STOCK_VOICES.test(voice.name)) {
@@ -115,6 +118,17 @@ class QuestionSpeaker {
   private watching = false;
 
   private readonly listeners = new Set<() => void>();
+
+  // Sentence queue for a more human, paced delivery.
+  private queue: string[] = [];
+
+  private queueIndex = 0;
+
+  private queueOptions: SpeakOptions = {};
+
+  private queueToken = 0;
+
+  private pauseTimer: number | null = null;
 
   /** Whether this browser can speak at all. */
   get supported(): boolean {
@@ -197,34 +211,82 @@ class QuestionSpeaker {
       return false;
     }
 
-    const synth = window.speechSynthesis;
+    // Split into sentences so the voice pauses between them, which sounds
+    // more like a person than one long, unbroken utterance.
+    const sentences = value
+      .split(/(?<=[.!?])\s+/)
+      .map((part) => part.trim())
+      .filter(Boolean);
+
+    const parts = sentences.length > 0 ? sentences : [value];
+
     this.cancel();
+
+    const synth = window.speechSynthesis;
 
     if (!this.voice) {
       this.voice = chooseVoice(synth.getVoices(), this.preferred);
     }
 
-    const utterance = new SpeechSynthesisUtterance(value);
+    this.queue = parts;
+    this.queueIndex = 0;
+    this.queueOptions = options;
+    this.queueToken += 1;
+    const token = this.queueToken;
 
-    if (this.voice) {
-      utterance.voice = this.voice;
-      utterance.lang = this.voice.lang;
-    }
-
-    utterance.rate = options.rate ?? DEFAULT_RATE;
-    utterance.pitch = 1;
-
-    utterance.onstart = () => options.onStart?.();
-    utterance.onend = () => options.onEnd?.();
-    utterance.onerror = (event: SpeechSynthesisErrorEvent) => {
-      if (event.error === "canceled" || event.error === "interrupted") {
+    const speakNext = () => {
+      if (token !== this.queueToken) {
         return;
       }
 
-      options.onError?.();
+      if (this.queueIndex >= this.queue.length) {
+        this.queueOptions.onEnd?.();
+        return;
+      }
+
+      const part = this.queue[this.queueIndex]!;
+      this.queueIndex += 1;
+
+      const utterance = new SpeechSynthesisUtterance(part);
+
+      if (this.voice) {
+        utterance.voice = this.voice;
+        utterance.lang = this.voice.lang;
+      }
+
+      utterance.rate = this.queueOptions.rate ?? DEFAULT_RATE;
+      utterance.pitch = this.queueOptions.pitch ?? DEFAULT_PITCH;
+      utterance.volume = 1;
+
+      if (this.queueIndex === 1) {
+        utterance.onstart = () => this.queueOptions.onStart?.();
+      }
+
+      utterance.onend = () => {
+        if (token !== this.queueToken) {
+          return;
+        }
+
+        if (this.queueIndex < this.queue.length) {
+          // A short, natural pause between sentences.
+          this.pauseTimer = window.setTimeout(speakNext, 260);
+        } else {
+          this.queueOptions.onEnd?.();
+        }
+      };
+
+      utterance.onerror = (event: SpeechSynthesisErrorEvent) => {
+        if (event.error === "canceled" || event.error === "interrupted") {
+          return;
+        }
+
+        this.queueOptions.onError?.();
+      };
+
+      synth.speak(utterance);
     };
 
-    synth.speak(utterance);
+    speakNext();
 
     return true;
   }
@@ -233,6 +295,15 @@ class QuestionSpeaker {
   cancel(): void {
     if (!this.supported) {
       return;
+    }
+
+    this.queueToken += 1;
+    this.queue = [];
+    this.queueIndex = 0;
+
+    if (this.pauseTimer !== null) {
+      window.clearTimeout(this.pauseTimer);
+      this.pauseTimer = null;
     }
 
     window.speechSynthesis.cancel();
@@ -247,7 +318,16 @@ class QuestionSpeaker {
 
     const synth = window.speechSynthesis;
     const emit = () => {
-      this.voice = chooseVoice(synth.getVoices(), this.preferred);
+      const available = synth.getVoices();
+
+      // Keep the voice that is already speaking so the interview does not
+      // switch voices mid-session when the browser finishes loading its list.
+      if (this.voice && available.some((voice) => voice.name === this.voice!.name)) {
+        this.listeners.forEach((listener) => listener());
+        return;
+      }
+
+      this.voice = chooseVoice(available, this.preferred);
 
       this.listeners.forEach((listener) => listener());
     };
