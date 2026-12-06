@@ -106,10 +106,12 @@ __all__ = [
     "QUESTION_OPTIONS_TABLE",
     "QUESTION_TYPES",
     "QUIZ_ATTEMPTS_TABLE",
+    "QUIZ_ATTEMPT_ANSWERS_TABLE",
     "QUIZ_ATTEMPT_STATUSES",
     "QUIZ_QUESTION_SOURCES_TABLE",
     "DEFAULT_QUIZ_ATTEMPT_STATUS",
     "QuestionOptionRecord",
+    "QuizAttemptAnswerRecord",
     "QuizAttemptRecord",
     "QuizQuestionSourceRecord",
     "QUIZZES_TABLE",
@@ -215,6 +217,9 @@ DEFAULT_QUIZ_STATUS = "draft"
 
 #: Table holding one row per run through a quiz.
 QUIZ_ATTEMPTS_TABLE = "quiz_attempts"
+
+#: Table holding one row per answer a student gave in an attempt.
+QUIZ_ATTEMPT_ANSWERS_TABLE = "quiz_attempt_answers"
 
 #: Attempt states: ``in_progress`` (started, no score yet), ``submitted``
 #: (answers handed in, scoring may still be writing), ``abandoned`` (left and
@@ -1555,6 +1560,14 @@ class QuestionRecord(Base):
         back_populates="question",
         cascade="all, delete-orphan",
     )
+    # Reverse side of ``QuizAttemptAnswerRecord.question``; no column, no DDL.
+    # No cascade: an answered question cannot be deleted (``NO ACTION``), so the
+    # ORM must not remove or null the answers on its own.
+    answers: Mapped[list[QuizAttemptAnswerRecord]] = relationship(
+        "QuizAttemptAnswerRecord",
+        back_populates="question",
+        passive_deletes="all",
+    )
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return (
@@ -1910,11 +1923,151 @@ class QuizAttemptRecord(Base):
         "UserRecord",
         back_populates="quiz_attempts",
     )
+    # Reverse side of ``QuizAttemptAnswerRecord.attempt``; no column, no DDL.
+    # Delete-orphan, like ``ChatSessionRecord.messages``: an answer is the
+    # attempt's own content, so deleting an attempt deliberately takes its
+    # answers with it.
+    answers: Mapped[list[QuizAttemptAnswerRecord]] = relationship(
+        "QuizAttemptAnswerRecord",
+        back_populates="attempt",
+        cascade="all, delete-orphan",
+    )
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return (
             f"<QuizAttemptRecord {self.id!s} quiz={self.quiz_id!s} "
             f"user={self.user_id!s} status={self.status!r} score={self.score}>"
+        )
+
+
+class QuizAttemptAnswerRecord(Base):
+    """One answer a student gave in one attempt, and how it was marked.
+
+    The student's own words or selection, plus the grading result. Together with
+    ``quiz_attempts`` this is the assessment record: what was asked
+    (``questions``), what was answered (here), and what was scored (``is_correct``
+    and ``marks_awarded``).
+
+    Design notes
+    ------------
+    * **``attempt_id`` owns the row.** ``ON DELETE CASCADE``: answers are the
+      content of one attempt, so deleting an attempt deliberately (or its whole
+      quiz, which is itself refused while attempts exist) takes them with it.
+      They must never be the reason an attempt cannot be removed.
+    * **``question_id`` is ``NO ACTION``, so answer history is preserved.** This
+      is the one asymmetry in the table, and it is deliberate: a question that
+      somebody has answered can no longer be deleted, because the column would
+      otherwise cascade and silently erase recorded student answers along with
+      the only record of what they were answering. Editing a quiz after it has
+      been sat is therefore an archive-and-regenerate operation, not a delete;
+      the original question and the original answers stay intact.
+    * **``(attempt_id, question_id)`` is unique.** A student answers a given
+      question once per attempt — a second answer is a correction and replaces
+      the first, so the unique key is what makes "one answer per question per
+      attempt" true instead of merely intended, and it removes any ambiguity in
+      scoring. Because the unique index's leading column is ``attempt_id``, no
+      separate ``ix_quiz_attempt_answers_attempt_id`` is created;
+      ``ix_quiz_attempt_answers_question_id`` covers the other direction ("every
+      attempt's answer to this question" — item analysis, and the delete check).
+    * **``submitted_answer`` is JSONB and holds only what the student gave.**
+      The shape follows ``questions.question_type``: today ``{"option_id":
+      "<uuid>"}`` for ``mcq`` (the frontend's ``answer: option id``); a future
+      ``multi_select`` would store ``{"option_ids": ["<uuid>", ...]}`` and a
+      descriptive item ``{"text": "..."}``. The **correct** answer is never
+      copied in here: it lives on ``question_options.is_correct`` / the
+      question's ``answer_key``, and duplicating it would let a submitted answer
+      disagree with the key it is graded against. Nullable because an attempt may
+      record a skipped question (``NULL`` = nothing given, which is not the same
+      as an empty answer).
+    * **``is_correct`` and ``marks_awarded`` are nullable because grading is a
+      separate step.** A submitted answer exists before it is marked: for an
+      objective item a synchronous grader can fill both immediately, but a
+      descriptive answer is scored by a model asynchronously, so
+      "not yet graded" has to be representable — ``is_correct = false`` would
+      claim the student got it wrong. ``marks_awarded`` is ``NUMERIC(8,2)`` for
+      the same reason as the attempt's score (an exact decimal a person reads),
+      checked non-negative, and partial credit is why it is not a boolean.
+    * **Descriptive answers and the AI grader.** The model that marks a free-text
+      answer writes ``marks_awarded``, ``is_correct`` and ``updated_at`` when it
+      is done; until then all three keep their pre-grading values. Grading
+      output that is not a mark — the model name, a rationale, a confidence —
+      does not belong in ``submitted_answer`` (that is the student's text). If it
+      needs to be stored, it is a deliberate future column or a JSONB
+      ``grading`` field on this table, added by its own migration.
+    * **``created_at`` / ``updated_at``.** ``created_at`` is when the student
+      answered; ``updated_at`` is rewritten explicitly when grading lands (the
+      same no-trigger rule as ``quizzes``/``documents``), so "when was this
+      marked" is answerable from the row itself.
+    """
+
+    __tablename__ = QUIZ_ATTEMPT_ANSWERS_TABLE
+    __table_args__ = (
+        UniqueConstraint(
+            "attempt_id",
+            "question_id",
+            name="uq_quiz_attempt_answers_attempt_id_question_id",
+        ),
+        CheckConstraint(
+            "marks_awarded IS NULL OR marks_awarded >= 0",
+            name="ck_quiz_attempt_answers_marks_non_negative",
+        ),
+        Index("ix_quiz_attempt_answers_question_id", "question_id"),
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        primary_key=True,
+        server_default=text("gen_random_uuid()"),
+    )
+    attempt_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey(
+            "quiz_attempts.id",
+            name="fk_quiz_attempt_answers_attempt_id_quiz_attempts",
+            ondelete="CASCADE",
+        ),
+        nullable=False,
+    )
+    question_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey(
+            "questions.id",
+            name="fk_quiz_attempt_answers_question_id_questions",
+            ondelete="NO ACTION",
+        ),
+        nullable=False,
+    )
+    #: What the student gave, shaped by the question type; never the key.
+    submitted_answer: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    #: NULL until graded; false must not stand in for "not yet marked".
+    is_correct: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    #: Points given for this answer; NULL until graded.
+    marks_awarded: Mapped[Decimal | None] = mapped_column(Numeric(8, 2), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=text("CURRENT_TIMESTAMP"),
+        nullable=False,
+    )
+    #: Rewritten when grading lands; set on insert so it is never NULL.
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=text("CURRENT_TIMESTAMP"),
+        nullable=False,
+    )
+
+    attempt: Mapped[QuizAttemptRecord] = relationship(
+        "QuizAttemptRecord",
+        back_populates="answers",
+    )
+    question: Mapped[QuestionRecord] = relationship(
+        "QuestionRecord",
+        back_populates="answers",
+    )
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return (
+            f"<QuizAttemptAnswerRecord {self.id!s} attempt={self.attempt_id!s} "
+            f"question={self.question_id!s} graded={self.is_correct is not None}>"
         )
 
 
