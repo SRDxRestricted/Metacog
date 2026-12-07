@@ -126,6 +126,8 @@ __all__ = [
     "QUIZ_STATUSES",
     "QuestionRecord",
     "QuizRecord",
+    "REVIEW_SCHEDULE_TABLE",
+    "ReviewScheduleRecord",
     "UserRecord",
     "WORKSPACE_ROLES",
     "WorkspaceMemberRecord",
@@ -237,6 +239,11 @@ QUESTION_TOPICS_TABLE = "question_topics"
 
 #: Table holding one study card: a front prompt and a back answer.
 FLASHCARDS_TABLE = "flashcards"
+
+#: Table holding one user's review state for one flashcard: when the card is
+#: due and the figures the scheduler advances (interval, ease, repetitions,
+#: lapses). One row per (user, flashcard).
+REVIEW_SCHEDULE_TABLE = "review_schedule"
 
 #: Table holding one row per (workspace, user, topic) mastery figure.
 TOPIC_MASTERY_TABLE = "topic_mastery"
@@ -520,6 +527,16 @@ class UserRecord(Base):
     flashcards: Mapped[list[FlashcardRecord]] = relationship(
         "FlashcardRecord",
         back_populates="creator",
+    )
+
+    # Reverse side of ``ReviewScheduleRecord.user``; no column, so no DDL.
+    # ``passive_deletes="all"`` leaves the delete to the database: the foreign
+    # key is ON DELETE CASCADE, so a removed user takes their review rows with
+    # them instead of the ORM nulling a NOT NULL column and failing.
+    review_schedules: Mapped[list[ReviewScheduleRecord]] = relationship(
+        "ReviewScheduleRecord",
+        back_populates="user",
+        passive_deletes="all",
     )
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
@@ -2543,8 +2560,9 @@ class FlashcardRecord(Base):
       chunk is deleted).
     * **``created_at`` only.** A card is an object, not a running figure: when it
       was written is the useful fact, and editing text rewrites ``front_text`` /
-      ``back_text`` in place. Revision state belongs to the review tables that
-      module 5 adds later.
+      ``back_text`` in place. Revision state lives in ``review_schedule``, one
+      row per learner, because a card is shared material while how well *you*
+      know it is personal.
     """
 
     __tablename__ = FLASHCARDS_TABLE
@@ -2610,9 +2628,177 @@ class FlashcardRecord(Base):
         passive_deletes="all",
     )
 
+    # Reverse side of ``ReviewScheduleRecord.flashcard``; no column, so no DDL.
+    # ``passive_deletes="all"``: ``fk_review_schedule_flashcard_id_flashcards``
+    # is ON DELETE CASCADE, so PostgreSQL removes every learner's schedule for
+    # a deleted card — a schedule with no card has nothing left to schedule.
+    review_schedules: Mapped[list[ReviewScheduleRecord]] = relationship(
+        "ReviewScheduleRecord",
+        back_populates="flashcard",
+        passive_deletes="all",
+    )
+
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         source = "-" if self.source_chunk_id is None else str(self.source_chunk_id)
         return f"<FlashcardRecord {self.id!s} source_chunk={source} {self.front_text[:40]!r}>"
+
+
+class ReviewScheduleRecord(Base):
+    """One learner's review state for one card: when to show it, and how often.
+
+    A card (``flashcards``) is shared course material; how well a person knows
+    it is not. The same card therefore has one schedule per learner, and the
+    unique constraint below is what keeps it at exactly one: two rows for the
+    same pair would let "when is this due?" return two answers.
+
+    Design notes
+    ------------
+    * **The figures are the classic SM-2 vocabulary.** ``ease_factor`` 2.50,
+      ``repetitions`` 0, ``lapses`` 0 and ``interval_days`` 0 are the values a
+      brand-new card starts with in the widely used SM-2 family of schedulers.
+      Storing them by those names means an implementation has a home for the
+      numbers it maintains without this table choosing an algorithm for it.
+    * **No scheduler exists in this codebase, so none is invented here.**
+      Nothing in ``rag/src`` computes an interval; the only related code is the
+      browser's ``reviewInterval()`` in ``frontend/src/lib/skills.ts``, which is
+      a display heuristic over localStorage topic ratings (shorter gap for a
+      weaker rating), not a per-card scheduler and not a value this table could
+      adopt without inventing a mapping. The defaults are therefore the neutral
+      starting state, and how a review advances them is the writer's decision —
+      this table records it rather than smuggling a policy into a DEFAULT or a
+      trigger.
+    * **``due_at`` is the query key, not a derived column.** It is
+      ``TIMESTAMPTZ`` and stored explicitly: "what should I review now" is
+      ``due_at <= now()``, which is one indexed range scan, and a scheduler may
+      legitimately pull a card forward (a lapse) or push it back (an override)
+      by writing this value, which a computed ``created_at + interval`` could
+      not express. ``interval_days`` is the *policy's* interval, ``due_at`` the
+      *outcome*; keeping both means an audit can compare them without undoing
+      arithmetic.
+    * **``ease_factor`` is ``NUMERIC(5,2)``, not a float.** Ease is multiplied
+      and compared against a floor (SM-2 clamps it at 1.30) and a threshold
+      comparison must be exact; binary floating point cannot hold 2.50 exactly.
+      ``(5,2)`` allows 999.99, far beyond any real ease value.
+    * **The counters cannot go negative and ease cannot be zero or negative.**
+      ``ck_review_schedule_interval_days_non_negative``,
+      ``ck_review_schedule_repetitions_non_negative``,
+      ``ck_review_schedule_lapses_non_negative`` and
+      ``ck_review_schedule_ease_factor_positive`` stop a decrement bug or a
+      hand-written row from storing a state no scheduler could produce (a
+      negative interval would schedule a card in the past forever).
+    * **``ON DELETE CASCADE`` on both foreign keys.** This is per-user activity
+      state, like ``quiz_attempts``, not the product's record of progress like
+      ``topic_mastery``: if the learner is deleted their schedules have no
+      owner, and if the card is deleted there is nothing to review. ``NO ACTION``
+      would instead make a card undeletable and block an account cleanup.
+      ``flashcard_id`` cannot be ``SET NULL`` — it is NOT NULL by design, since
+      an unattached schedule would not say what it schedules.
+    * **``updated_at`` has a server default but no trigger**, matching
+      ``documents`` and ``topic_mastery``: it is set on insert so it is never
+      NULL, and each write that advances the schedule records its own instant.
+    """
+
+    __tablename__ = REVIEW_SCHEDULE_TABLE
+    __table_args__ = (
+        # One schedule per learner per card; its leading column is user_id.
+        UniqueConstraint(
+            "user_id",
+            "flashcard_id",
+            name="uq_review_schedule_user_flashcard",
+        ),
+        CheckConstraint(
+            "interval_days >= 0",
+            name="ck_review_schedule_interval_days_non_negative",
+        ),
+        CheckConstraint(
+            "repetitions >= 0",
+            name="ck_review_schedule_repetitions_non_negative",
+        ),
+        CheckConstraint(
+            "lapses >= 0",
+            name="ck_review_schedule_lapses_non_negative",
+        ),
+        CheckConstraint(
+            "ease_factor > 0",
+            name="ck_review_schedule_ease_factor_positive",
+        ),
+        # The unique key covers user_id; the card side and the due sweep do not.
+        Index("ix_review_schedule_flashcard_id", "flashcard_id"),
+        Index("ix_review_schedule_due_at", "due_at"),
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        primary_key=True,
+        server_default=text("gen_random_uuid()"),
+    )
+    flashcard_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey(
+            "flashcards.id",
+            name="fk_review_schedule_flashcard_id_flashcards",
+            ondelete="CASCADE",
+        ),
+        nullable=False,
+    )
+    user_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey(
+            "users.id",
+            name="fk_review_schedule_user_id_users",
+            ondelete="CASCADE",
+        ),
+        nullable=False,
+    )
+    #: When the card should next be shown. Written by the scheduler, not
+    #: computed from ``created_at``, so an override is expressible.
+    due_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    #: Interval the scheduler last chose, in whole days (0 = never reviewed).
+    interval_days: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0")
+    )
+    #: SM-2 ease factor; 2.50 is the standard starting value.
+    ease_factor: Mapped[Decimal] = mapped_column(
+        Numeric(5, 2), nullable=False, server_default=text("2.50")
+    )
+    #: Consecutive successful reviews (reset by a lapse in SM-2).
+    repetitions: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0")
+    )
+    #: Times the learner forgot the card; kept for statistics and penalty logic.
+    lapses: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=text("CURRENT_TIMESTAMP"),
+        nullable=False,
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=text("CURRENT_TIMESTAMP"),
+        nullable=False,
+    )
+
+    flashcard: Mapped[FlashcardRecord] = relationship(
+        "FlashcardRecord",
+        back_populates="review_schedules",
+        passive_deletes="all",
+    )
+    user: Mapped[UserRecord] = relationship(
+        "UserRecord",
+        back_populates="review_schedules",
+        passive_deletes="all",
+    )
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return (
+            f"<ReviewScheduleRecord card={self.flashcard_id!s} "
+            f"user={self.user_id!s} due={self.due_at.isoformat()} "
+            f"interval={self.interval_days}d ease={self.ease_factor}>"
+        )
 
 
 # --------------------------------------------------------------------------- #
