@@ -126,6 +126,8 @@ __all__ = [
     "QUIZ_STATUSES",
     "QuestionRecord",
     "QuizRecord",
+    "FLASHCARD_REVIEWS_TABLE",
+    "FlashcardReviewRecord",
     "REVIEW_SCHEDULE_TABLE",
     "ReviewScheduleRecord",
     "UserRecord",
@@ -244,6 +246,10 @@ FLASHCARDS_TABLE = "flashcards"
 #: due and the figures the scheduler advances (interval, ease, repetitions,
 #: lapses). One row per (user, flashcard).
 REVIEW_SCHEDULE_TABLE = "review_schedule"
+
+#: Table holding the append-only history of reviews: one row per time a learner
+#: rated a card, so the schedule's current state can always be explained.
+FLASHCARD_REVIEWS_TABLE = "flashcard_reviews"
 
 #: Table holding one row per (workspace, user, topic) mastery figure.
 TOPIC_MASTERY_TABLE = "topic_mastery"
@@ -2793,12 +2799,131 @@ class ReviewScheduleRecord(Base):
         passive_deletes="all",
     )
 
+    # Reverse side of ``FlashcardReviewRecord.schedule``; no column, so no DDL.
+    # No ORM cascade and ``passive_deletes="all"``: the foreign key is NO ACTION,
+    # so the database refuses to delete a schedule that still has history rather
+    # than the ORM quietly erasing it (or nulling a NOT NULL column).
+    reviews: Mapped[list[FlashcardReviewRecord]] = relationship(
+        "FlashcardReviewRecord",
+        back_populates="schedule",
+        passive_deletes="all",
+    )
+
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return (
             f"<ReviewScheduleRecord card={self.flashcard_id!s} "
             f"user={self.user_id!s} due={self.due_at.isoformat()} "
             f"interval={self.interval_days}d ease={self.ease_factor}>"
         )
+
+
+class FlashcardReviewRecord(Base):
+    """One review event: how a learner rated a card, and what it changed.
+
+    The append-only counterpart to ``review_schedule``. The schedule holds the
+    *current* state (when the card is next due, its interval, ease and
+    counters); this table holds every past rating, one row each, so "how did
+    this card get a 41-day interval?" is answerable without trusting a single
+    mutable row. Nothing here is updated in place: a review is an event.
+
+    Design notes
+    ------------
+    * **``rating`` is the SM-2 quality scale, 0…5.** The scheduler this table
+      belongs to is the SM-2 family — ``review_schedule`` already stores that
+      algorithm's exact state (``ease_factor`` starting at 2.50, ``repetitions``,
+      ``lapses``), and SM-2 grades each recall from 0 (blackout) to 5 (perfect).
+      No other rating scale exists in this project that a flashcard could use:
+      the application's 0-100 numbers are *topic* scores from quiz and interview
+      sessions (``frontend/src/lib/skills.ts``), derived in the browser from
+      localStorage and not a per-card judgment. So the check is
+      ``rating BETWEEN 0 AND 5`` — the standard scale, not an invented one. In
+      SM-2 a rating below
+      3 is a lapse, which is why ``review_schedule.lapses`` and
+      ``repetitions`` move the way they do.
+    * **``previous_interval`` / ``next_interval`` are the before/after values of
+      ``review_schedule.interval_days`` for this review**, both nullable. They are
+      recorded rather than recomputed because the schedule is mutable: once the
+      next review advances it, the interval this rating produced is only
+      recoverable from this row. NULL means the writer did not record it (a
+      first review has nothing to compare against, and a caller may log a rating
+      before a scheduler has chosen the next interval) — ``0`` would be a claim
+      about the schedule, which is different.
+    * **The current state is deliberately not duplicated here.** ``due_at``,
+      ``ease_factor``, ``repetitions``, ``lapses`` and the authoritative
+      ``interval_days`` stay on ``review_schedule``; copying them into every
+      review would let the two disagree and give "what is due?" two answers. A
+      review row says what happened; the schedule says where things stand.
+    * **``reviewed_at`` is when the learner answered**, not when the row was
+      written; ``CURRENT_TIMESTAMP`` is the default so it is correct when the
+      writer omits it, and an importer or backfill may set the real instant.
+    * **``ON DELETE NO ACTION`` protects history.** Deleting a schedule — or a
+      card, whose cascade reaches these rows through ``review_schedule`` — is
+      refused while reviews exist, so a cleanup can never silently erase the
+      record of what somebody studied. That is the same asymmetry
+      ``quiz_attempt_answers`` uses for ``question_id``: the child that is merely
+      *content* cascades, the child that is *history* does not. Clearing history
+      is therefore an explicit statement, and the ORM confirms it by issuing no
+      implicit delete (``passive_deletes="all"`` on the parent side).
+    * **No unique constraint, no ``updated`` column.** Two reviews of the same
+      card at the same instant are two events, not a duplicate, and a review is
+      never edited — the next review is a new row.
+    """
+
+    __tablename__ = FLASHCARD_REVIEWS_TABLE
+    __table_args__ = (
+        CheckConstraint(
+            "rating >= 0 AND rating <= 5",
+            name="ck_flashcard_reviews_rating_range",
+        ),
+        CheckConstraint(
+            "previous_interval IS NULL OR previous_interval >= 0",
+            name="ck_flashcard_reviews_previous_interval_non_negative",
+        ),
+        CheckConstraint(
+            "next_interval IS NULL OR next_interval >= 0",
+            name="ck_flashcard_reviews_next_interval_non_negative",
+        ),
+        Index("ix_flashcard_reviews_schedule_id", "schedule_id"),
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        primary_key=True,
+        server_default=text("gen_random_uuid()"),
+    )
+    schedule_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey(
+            "review_schedule.id",
+            name="fk_flashcard_reviews_schedule_id_review_schedule",
+            ondelete="NO ACTION",
+        ),
+        nullable=False,
+    )
+    #: SM-2 quality, 0 (blackout) … 5 (perfect recall); below 3 is a lapse.
+    rating: Mapped[int] = mapped_column(Integer, nullable=False)
+    reviewed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=text("CURRENT_TIMESTAMP"),
+        nullable=False,
+    )
+    #: ``review_schedule.interval_days`` before this review (NULL if unrecorded).
+    previous_interval: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    #: The interval this review produced (NULL if no scheduler ran yet).
+    next_interval: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+    schedule: Mapped[ReviewScheduleRecord] = relationship(
+        "ReviewScheduleRecord",
+        back_populates="reviews",
+        passive_deletes="all",
+    )
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return (
+            f"<FlashcardReviewRecord schedule={self.schedule_id!s} "
+            f"rating={self.rating} at={self.reviewed_at.isoformat()}>"
+        )
+
 
 
 # --------------------------------------------------------------------------- #
