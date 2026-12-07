@@ -131,10 +131,12 @@ __all__ = [
     "REVIEW_SCHEDULE_TABLE",
     "ReviewScheduleRecord",
     "DEFAULT_INTERVIEW_SESSION_STATUS",
+    "INTERVIEW_EVALUATIONS_TABLE",
     "INTERVIEW_QUESTIONS_TABLE",
     "INTERVIEW_RESPONSES_TABLE",
     "INTERVIEW_SESSIONS_TABLE",
     "INTERVIEW_SESSION_STATUSES",
+    "InterviewEvaluationRecord",
     "InterviewQuestionRecord",
     "InterviewResponseRecord",
     "InterviewSessionRecord",
@@ -300,6 +302,10 @@ INTERVIEW_QUESTIONS_TABLE = "interview_questions"
 #: Table holding one row per answer a candidate gave to one interview question.
 #: Audio is referenced (``audio_url``), never stored here.
 INTERVIEW_RESPONSES_TABLE = "interview_responses"
+
+#: Table holding one scored evaluation of an interview session. A session may be
+#: evaluated more than once (a re-run, a newer model), each run its own row.
+INTERVIEW_EVALUATIONS_TABLE = "interview_evaluations"
 
 #: Roles a message may carry. These are the names the application already uses:
 #: ``src/llm_service.py`` sends ``{"role": "system"|"user"}`` and reads the
@@ -3139,6 +3145,15 @@ class InterviewSessionRecord(Base):
         back_populates="session",
         cascade="all, delete-orphan",
     )
+    # Reverse side of ``InterviewEvaluationRecord.session``; no column, no DDL.
+    # Delete-orphan: an evaluation describes one session, so it goes with that
+    # session (the foreign key cascades too). Not a set: a session may be scored
+    # more than once, and every run is kept.
+    evaluations: Mapped[list[InterviewEvaluationRecord]] = relationship(
+        "InterviewEvaluationRecord",
+        back_populates="session",
+        cascade="all, delete-orphan",
+    )
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return (
@@ -3423,6 +3438,133 @@ class InterviewResponseRecord(Base):
         return (
             f"<InterviewResponseRecord {self.id!s} session={self.session_id!s} "
             f"question={self.question_id!s}>"
+        )
+
+
+class InterviewEvaluationRecord(Base):
+    """One scored evaluation of an interview session.
+
+    The numbers a candidate sees: an overall score with its three dimensions,
+    prose feedback, and the JSONB detail a model produced. It is the output side
+    of module 6 — ``interview_sessions`` holds the run, ``interview_questions``
+    and ``interview_responses`` what was asked and answered, and this is the
+    judgement passed on it.
+
+    Design notes
+    ------------
+    * **``session_id`` is NOT unique, deliberately.** An evaluation is a *run*, not
+      a property of the session: re-scoring after a prompt or model change is a
+      normal operation, and a unique key would either block it or force the old
+      result to be overwritten — destroying the comparison that makes a re-score
+      worth doing. Every run is kept as its own row with its own ``created_at``,
+      so "the current evaluation" is the newest row for the session and an
+      improvement is measurable. A future ``is_current`` flag, if the product
+      wants one, is a deliberate migration rather than a constraint that closes
+      the door now.
+    * **The index on ``session_id`` is what makes that read cheap.** "This
+      session's evaluations, newest first" is the only query this table serves,
+      and PostgreSQL does not index foreign keys. It is a plain index: nothing is
+      unique here.
+    * **Scores are ``NUMERIC(5,2)``, not float**, matching ``quiz_attempts.score``:
+      a mark is an exact decimal a person reads and can dispute, and binary
+      floating point cannot store 87.35 exactly. ``numeric(5,2)`` holds
+      0.00…999.99, and ``ck_interview_evaluations_*_score_range`` keeps each score
+      inside 0…100, so a 0-1 proportion, a percentage typed as 8700 or a negative
+      cannot be stored by mistake.
+    * **Every score is nullable.** An evaluation can judge communication before it
+      judges problem solving, and a partial run must be storable; ``NULL`` means
+      "not scored", which is not the same as 0 — a real score of zero. The CHECKs
+      are written ``IS NULL OR …`` so they only constrain values that exist.
+    * **``strengths`` / ``improvements`` / ``evaluation_breakdown`` are JSONB and
+      nullable.** The shape is the model's, not the schema's: strengths and
+      improvements are lists of short strings today, and the breakdown may carry
+      per-question or per-dimension detail that changes as the prompt does. JSONB
+      (not JSON) is what lets those be queried and indexed later without a
+      rewrite. They are kept apart from ``detailed_feedback``, which is the prose
+      a person reads — mixing prose into the breakdown would make it unqueryable.
+    * **``session_id`` is ``ON DELETE CASCADE``**, matching the rest of the
+      module: an evaluation has no meaning without the session it judges, and
+      leaving it behind would block deleting a session forever.
+    * **``created_at``** records when this run was scored, which is what orders
+      re-evaluations and decides which one is current. There is no ``updated_at``:
+      re-scoring writes a new row, so a result never silently changes under a
+      reader.
+    """
+
+    __tablename__ = INTERVIEW_EVALUATIONS_TABLE
+    __table_args__ = (
+        CheckConstraint(
+            "overall_score IS NULL OR (overall_score >= 0 AND overall_score <= 100)",
+            name="ck_interview_evaluations_overall_score_range",
+        ),
+        CheckConstraint(
+            "communication_score IS NULL"
+            " OR (communication_score >= 0 AND communication_score <= 100)",
+            name="ck_interview_evaluations_communication_score_range",
+        ),
+        CheckConstraint(
+            "technical_score IS NULL"
+            " OR (technical_score >= 0 AND technical_score <= 100)",
+            name="ck_interview_evaluations_technical_score_range",
+        ),
+        CheckConstraint(
+            "problem_solving_score IS NULL"
+            " OR (problem_solving_score >= 0 AND problem_solving_score <= 100)",
+            name="ck_interview_evaluations_problem_solving_score_range",
+        ),
+        Index("ix_interview_evaluations_session_id", "session_id"),
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        primary_key=True,
+        server_default=text("gen_random_uuid()"),
+    )
+    session_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey(
+            "interview_sessions.id",
+            name="fk_interview_evaluations_session_id_interview_sessions",
+            ondelete="CASCADE",
+        ),
+        nullable=False,
+    )
+    #: 0…100; NULL until this dimension has been scored.
+    overall_score: Mapped[Decimal | None] = mapped_column(
+        Numeric(5, 2), nullable=True
+    )
+    communication_score: Mapped[Decimal | None] = mapped_column(
+        Numeric(5, 2), nullable=True
+    )
+    technical_score: Mapped[Decimal | None] = mapped_column(
+        Numeric(5, 2), nullable=True
+    )
+    problem_solving_score: Mapped[Decimal | None] = mapped_column(
+        Numeric(5, 2), nullable=True
+    )
+    #: JSONB list of what the candidate did well; shape owned by the evaluator.
+    strengths: Mapped[list | dict | None] = mapped_column(JSONB, nullable=True)
+    #: JSONB list of what to work on.
+    improvements: Mapped[list | dict | None] = mapped_column(JSONB, nullable=True)
+    #: Prose feedback shown to the candidate.
+    detailed_feedback: Mapped[str | None] = mapped_column(Text, nullable=True)
+    #: Per-question / per-dimension detail; flexible by design.
+    evaluation_breakdown: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=text("CURRENT_TIMESTAMP"),
+        nullable=False,
+    )
+
+    session: Mapped[InterviewSessionRecord] = relationship(
+        "InterviewSessionRecord",
+        back_populates="evaluations",
+    )
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return (
+            f"<InterviewEvaluationRecord {self.id!s} "
+            f"session={self.session_id!s} overall={self.overall_score}>"
         )
 
 
