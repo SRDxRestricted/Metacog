@@ -64,6 +64,7 @@ from sqlalchemy import (
     DateTime,
     Double,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
     Numeric,
@@ -3027,6 +3028,13 @@ class InterviewSessionRecord(Base):
     * **``title`` is ``VARCHAR(255)``**, the project's length for a human name
       (``workspaces.name``, ``documents.file_name``), so a listing can render it
       and a stray megabyte string is rejected rather than stored.
+    * **``role`` and ``difficulty`` describe the planned run**, as the schema
+      diagram shows: the job the interview targets ("Backend Engineer") and the
+      level it was built for ("senior"). Both are nullable because a session can
+      exist before either is chosen, and neither is constrained to a closed
+      vocabulary — nothing in the application defines one, and a typo in a label
+      is not a broken row. Per-question difficulty stays on the question, which is
+      what a report grades.
     * **``created_at`` / ``updated_at`` have server defaults but no trigger**,
       matching ``documents``: the columns are never NULL, and a state transition
       writes ``updated_at`` explicitly so the writer decides what "updated"
@@ -3086,6 +3094,11 @@ class InterviewSessionRecord(Base):
         nullable=True,
     )
     title: Mapped[str] = mapped_column(String(255), nullable=False)
+    #: Target role the run rehearses (e.g. "Backend Engineer"); NULL if unset.
+    role: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    #: Planned level of the run (e.g. "senior"); NULL if unset. Per-question
+    #: difficulty is ``InterviewQuestionRecord.difficulty``.
+    difficulty: Mapped[str | None] = mapped_column(String(50), nullable=True)
     #: One of :data:`INTERVIEW_SESSION_STATUSES`.
     status: Mapped[str] = mapped_column(
         String(50),
@@ -3144,6 +3157,11 @@ class InterviewSessionRecord(Base):
         "InterviewResponseRecord",
         back_populates="session",
         cascade="all, delete-orphan",
+        # ``interview_responses`` has two keys that touch ``session_id``: its own
+        # foreign key to this table and the composite one through its question.
+        # Both must write the same value, which the database enforces; this only
+        # tells the ORM not to treat the overlap as an accident.
+        overlaps="question,responses",
     )
     # Reverse side of ``InterviewEvaluationRecord.session``; no column, no DDL.
     # Delete-orphan: an evaluation describes one session, so it goes with that
@@ -3233,6 +3251,14 @@ class InterviewQuestionRecord(Base):
             "session_id",
             "question_order",
             name="uq_interview_questions_session_id_question_order",
+        ),
+        # Redundant with the primary key on ``id`` alone, but a composite foreign
+        # key needs this pair as its target: it is how ``interview_responses``
+        # proves its ``session_id`` is the session its question belongs to.
+        UniqueConstraint(
+            "id",
+            "session_id",
+            name="uq_interview_questions_id_session_id",
         ),
         CheckConstraint(
             "question_order >= 1",
@@ -3334,6 +3360,9 @@ class InterviewQuestionRecord(Base):
         "InterviewResponseRecord",
         back_populates="question",
         cascade="all, delete-orphan",
+        # The composite key shares ``session_id`` with the direct session link;
+        # see ``InterviewSessionRecord.responses``.
+        overlaps="session,responses",
     )
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
@@ -3368,11 +3397,14 @@ class InterviewResponseRecord(Base):
       answer to this question") and the question-side cascade check.
     * **``session_id`` and ``question_id`` are both NOT NULL**, though ``question_id``
       already implies a session. The column is kept because it is the honest scope
-      of the unique rule and the filter a transcript read uses, and because the two
-      cascades then never disagree. The database cannot check that the question
-      belongs to that session without a composite key on ``interview_questions``,
-      which would modify an existing table; the writer must set both consistently,
-      and the composite unique key is what makes a contradictory pair visible.
+      of the unique rule and the filter a transcript read uses. The writer cannot
+      be trusted to keep the pair consistent, so the database checks it: the
+      composite foreign key ``(question_id, session_id)`` references
+      ``interview_questions (id, session_id)``, which makes a response that names
+      a session its question does not belong to impossible to insert. The plain
+      single-column foreign key on ``question_id`` is gone — the composite one
+      already proves the question exists, and a second cascade path would only
+      give PostgreSQL two ways to delete the same row.
     * **Both foreign keys are ``ON DELETE CASCADE``.** A response is content: the
       candidate's reply to a question in a session. If either is deleted — and a
       question only goes when its session does, or as a deliberate removal — the
@@ -3411,6 +3443,17 @@ class InterviewResponseRecord(Base):
             "response_duration_seconds IS NULL OR response_duration_seconds >= 0",
             name="ck_interview_responses_duration_non_negative",
         ),
+        # The pair, not just the question: a response cannot claim a session its
+        # question does not belong to. ``CASCADE`` keeps one delete path per row.
+        ForeignKeyConstraint(
+            ["question_id", "session_id"],
+            [
+                "interview_questions.id",
+                "interview_questions.session_id",
+            ],
+            name="fk_interview_responses_question_session",
+            ondelete="CASCADE",
+        ),
         Index("ix_interview_responses_question_id", "question_id"),
     )
 
@@ -3428,15 +3471,9 @@ class InterviewResponseRecord(Base):
         ),
         nullable=False,
     )
-    question_id: Mapped[UUID] = mapped_column(
-        PGUUID(as_uuid=True),
-        ForeignKey(
-            "interview_questions.id",
-            name="fk_interview_responses_question_id_interview_questions",
-            ondelete="CASCADE",
-        ),
-        nullable=False,
-    )
+    #: ``(question_id, session_id)`` is the composite foreign key in
+    #: ``__table_args__``, so this column carries no ``ForeignKey`` of its own.
+    question_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
     #: What the candidate typed; NULL when the answer arrived as audio only.
     response_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     #: Speech-to-text output for ``audio_url``; NULL until transcription runs.
@@ -3456,10 +3493,14 @@ class InterviewResponseRecord(Base):
     session: Mapped[InterviewSessionRecord] = relationship(
         "InterviewSessionRecord",
         back_populates="responses",
+        # ``session_id`` is written from this side as well as through
+        # ``question``; the composite foreign key keeps the two in step.
+        overlaps="question,responses",
     )
     question: Mapped[InterviewQuestionRecord] = relationship(
         "InterviewQuestionRecord",
         back_populates="responses",
+        overlaps="session,responses",
     )
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
