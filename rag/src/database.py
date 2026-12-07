@@ -3182,6 +3182,13 @@ class InterviewQuestionRecord(Base):
       refuses the one-row cycle (a question that is its own follow-up); longer
       chains are the writer's responsibility because a CHECK cannot walk the
       table.
+    * **``source_chunk_id`` is the grounding link the schema diagram shows**: the
+      passage of the uploaded résumé (or workspace material) the question was
+      generated from, stored as ``chunks.id`` — the BIGINT surrogate, never the
+      ``chunk_id`` citation string. It is nullable and ``ON DELETE SET NULL``,
+      exactly like ``flashcards.source_chunk_id``: a question is not deleted
+      because its source passage was, and a hand-written question has no chunk at
+      all. Indexed, so the ``SET NULL`` on a chunk delete does not scan the table.
     * **``(session_id, question_order)`` is unique, and that unique index is the
       ``session_id`` index.** Exactly the rule ``questions`` already follows for
       ``(quiz_id, question_order)``: two questions cannot occupy position 3 of
@@ -3240,6 +3247,7 @@ class InterviewQuestionRecord(Base):
             name="ck_interview_questions_not_own_parent",
         ),
         Index("ix_interview_questions_parent_question_id", "parent_question_id"),
+        Index("ix_interview_questions_source_chunk_id", "source_chunk_id"),
     )
 
     id: Mapped[UUID] = mapped_column(
@@ -3263,6 +3271,18 @@ class InterviewQuestionRecord(Base):
             "interview_questions.id",
             name="fk_interview_questions_parent_question_id_interview_questions",
             ondelete="CASCADE",
+        ),
+        nullable=True,
+    )
+    #: ``chunks.id`` (BIGINT), not the ``chunk_id`` citation string: the résumé
+    #: or document passage the question was generated from, as the schema diagram
+    #: shows. NULL for a question that was not grounded in a chunk.
+    source_chunk_id: Mapped[int | None] = mapped_column(
+        BigInteger,
+        ForeignKey(
+            "chunks.id",
+            name="fk_interview_questions_source_chunk_id_chunks",
+            ondelete="SET NULL",
         ),
         nullable=True,
     )
@@ -3290,6 +3310,14 @@ class InterviewQuestionRecord(Base):
         "InterviewQuestionRecord",
         back_populates="follow_ups",
         remote_side="InterviewQuestionRecord.id",
+        passive_deletes="all",
+    )
+    #: ``None`` when the question was not generated from a chunk, or once that
+    #: chunk has been deleted. One-way, like nothing else in this table: the
+    #: chunk side gains no reverse relationship, and the database owns the SET
+    #: NULL, so the ORM issues no per-row update.
+    source_chunk: Mapped[ChunkRecord | None] = relationship(
+        "ChunkRecord",
         passive_deletes="all",
     )
     # Reverse side of ``parent``; no column, so no DDL. The database cascades, so
