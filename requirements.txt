@@ -1,0 +1,23 @@
+# Metacog interview API - the slim dependency set for hosting `app/` on its own.
+#
+# The full stack (embeddings, torch, sentence-transformers, reranking) lives in
+# rag/requirements.txt and is only needed to run the RAG pipeline. The interview
+# API imports `rag.src.llm_service`, which uses the standard library plus
+# python-dotenv, so this file is enough to serve it:
+#
+#   pip install -r requirements.txt
+#   uvicorn app.main:app --host 0.0.0.0 --port $PORT
+#
+# Versions match rag/requirements.txt so local and hosted installs stay aligned.
+
+# --- API and validation ----------------------------------------------------
+fastapi==0.165.0
+uvicorn==0.55.0
+pydantic==2.14.4
+
+# --- Configuration ---------------------------------------------------------
+python-dotenv==1.2.4
+
+# --- Document ingestion (résumé upload) ------------------------------------
+pymupdf==1.28.2
+python-docx==1.2.0
