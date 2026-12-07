@@ -106,6 +106,7 @@ __all__ = [
     "INGESTION_STAGES",
     "QUESTIONS_TABLE",
     "QUESTION_OPTIONS_TABLE",
+    "QUESTION_TOPICS_TABLE",
     "QUESTION_TYPES",
     "QUIZ_ATTEMPTS_TABLE",
     "QUIZ_ATTEMPT_ANSWERS_TABLE",
@@ -113,6 +114,7 @@ __all__ = [
     "QUIZ_QUESTION_SOURCES_TABLE",
     "DEFAULT_QUIZ_ATTEMPT_STATUS",
     "QuestionOptionRecord",
+    "QuestionTopicRecord",
     "QuizAttemptAnswerRecord",
     "QuizAttemptRecord",
     "QuizQuestionSourceRecord",
@@ -229,6 +231,9 @@ QUIZ_ATTEMPT_ANSWERS_TABLE = "quiz_attempt_answers"
 
 #: Table holding one row per topic in the study taxonomy.
 TOPICS_TABLE = "topics"
+
+#: Table joining a question to the topics it assesses.
+QUESTION_TOPICS_TABLE = "question_topics"
 
 #: Table holding one study card: a front prompt and a back answer.
 FLASHCARDS_TABLE = "flashcards"
@@ -1611,6 +1616,14 @@ class QuestionRecord(Base):
         back_populates="question",
         cascade="all, delete-orphan",
     )
+    # Reverse side of ``QuestionTopicRecord.question``; no column, no DDL.
+    # Delete-orphan, like ``options`` and ``sources``: a question owns its topic
+    # links, so they go with it (the foreign key cascades too).
+    topics: Mapped[list[QuestionTopicRecord]] = relationship(
+        "QuestionTopicRecord",
+        back_populates="question",
+        cascade="all, delete-orphan",
+    )
     # Reverse side of ``QuizAttemptAnswerRecord.question``; no column, no DDL.
     # No cascade: an answered question cannot be deleted (``NO ACTION``), so the
     # ORM must not remove or null the answers on its own.
@@ -2235,10 +2248,101 @@ class TopicRecord(Base):
         back_populates="topic",
         passive_deletes="all",
     )
+    # Reverse side of ``QuestionTopicRecord.topic``; no column, so no DDL.
+    # ``passive_deletes="all"`` leaves removal to the database's CASCADE: a
+    # link carries no history, so it must never stop a topic being deleted.
+    questions: Mapped[list[QuestionTopicRecord]] = relationship(
+        "QuestionTopicRecord",
+        back_populates="topic",
+        passive_deletes="all",
+    )
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         parent = "-" if self.parent_topic_id is None else str(self.parent_topic_id)
         return f"<TopicRecord {self.id!s} name={self.name!r} parent={parent}>"
+
+
+class QuestionTopicRecord(Base):
+    """The topics a question assesses — a link between ``questions`` and
+    ``topics``, not an entity of its own.
+
+    A generated multiple-choice question may target more than one topic ("what
+    does backpropagation compute?" is both *Backpropagation* and *Gradients*),
+    and a topic is assessed by many questions, so the two tables are joined
+    many-to-many through this one.
+
+    Design notes
+    ------------
+    * **The primary key is ``(question_id, topic_id)``.** A link is a *fact
+      about a pair* — "question Q assesses topic T" — so no surrogate id is
+      invented, the composite key states that the same topic cannot be attached
+      to a question twice, and a repeat is a primary-key violation rather than a
+      duplicate row reads must de-duplicate. Nothing else enforces that rule.
+    * **Both foreign keys are ``ON DELETE CASCADE``, and only the link is lost.**
+      The row is a link; a question and a topic are the data. Deleting a
+      question (directly, or with its quiz, which ``questions`` already
+      cascades from) drops its topic links, never a topic. Deleting a topic —
+      including a whole branch removed by the self-referencing cascade — drops
+      the links pointing at it, never a question. ``NO ACTION`` would make a
+      topic undeletable while any question mentioned it and would break the
+      topic tree's own delete, which is a worse failure than forgetting an
+      association.
+    * **Only ``ix_question_topics_topic_id`` is added.** The composite primary
+      key already indexes ``(question_id, topic_id)``, and its leading column
+      serves "the topics of this question" and the question-side cascade, so a
+      separate ``question_id`` index would duplicate the left side of that
+      B-tree and only add write cost. The reverse lookup — "which questions
+      assess this topic", and the topic-side cascade — has no usable index
+      otherwise, because PostgreSQL does not index foreign keys.
+    * **No timestamps, no weight, no confidence.** The link records membership
+      only; the strength of the association (primary versus secondary topic,
+      a weight) is not something the application computes today, and inventing a
+      column for it would silently claim a policy nobody chose. Mastery stays on
+      ``topic_mastery``, where it is scoped by workspace and user rather than by
+      question.
+    * **Topics are global, question links are not user-scoped.** Who may *see* a
+      question is decided by its quiz and workspace, exactly as ``questions``
+      already works; this table adds no ownership of its own.
+    """
+
+    __tablename__ = QUESTION_TOPICS_TABLE
+    __table_args__ = (
+        Index("ix_question_topics_topic_id", "topic_id"),
+    )
+
+    question_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey(
+            "questions.id",
+            name="fk_question_topics_question_id_questions",
+            ondelete="CASCADE",
+        ),
+        primary_key=True,
+    )
+    topic_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey(
+            "topics.id",
+            name="fk_question_topics_topic_id_topics",
+            ondelete="CASCADE",
+        ),
+        primary_key=True,
+    )
+
+    question: Mapped[QuestionRecord] = relationship(
+        "QuestionRecord",
+        back_populates="topics",
+    )
+    topic: Mapped[TopicRecord] = relationship(
+        "TopicRecord",
+        back_populates="questions",
+    )
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return (
+            f"<QuestionTopicRecord question={self.question_id!s} "
+            f"topic={self.topic_id!s}>"
+        )
 
 
 class TopicMasteryRecord(Base):
