@@ -131,8 +131,10 @@ __all__ = [
     "REVIEW_SCHEDULE_TABLE",
     "ReviewScheduleRecord",
     "DEFAULT_INTERVIEW_SESSION_STATUS",
+    "INTERVIEW_QUESTIONS_TABLE",
     "INTERVIEW_SESSIONS_TABLE",
     "INTERVIEW_SESSION_STATUSES",
+    "InterviewQuestionRecord",
     "InterviewSessionRecord",
     "UserRecord",
     "WORKSPACE_ROLES",
@@ -288,6 +290,10 @@ INTERVIEW_SESSION_STATUSES = ("created", "in_progress", "completed", "abandoned"
 
 #: Status a new interview session gets: it exists, but nobody has started it.
 DEFAULT_INTERVIEW_SESSION_STATUS = "created"
+
+#: Table holding one row per question asked in an interview session, including
+#: follow-ups (a follow-up names the question it hangs off).
+INTERVIEW_QUESTIONS_TABLE = "interview_questions"
 
 #: Roles a message may carry. These are the names the application already uses:
 #: ``src/llm_service.py`` sends ``{"role": "system"|"user"}`` and reads the
@@ -3082,6 +3088,7 @@ class InterviewSessionRecord(Base):
     completed_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    #: When the session row was created (the run's start is ``started_at``).
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=text("CURRENT_TIMESTAMP"),
@@ -3109,11 +3116,165 @@ class InterviewSessionRecord(Base):
         "DocumentRecord",
         passive_deletes="all",
     )
+    # Reverse side of ``InterviewQuestionRecord.session``; no column, no DDL.
+    # Delete-orphan, like ``QuizRecord.questions``: a question is the session's
+    # own content, so a deliberately deleted session takes its questions with it
+    # (the foreign key cascades in the database too).
+    questions: Mapped[list[InterviewQuestionRecord]] = relationship(
+        "InterviewQuestionRecord",
+        back_populates="session",
+        cascade="all, delete-orphan",
+    )
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return (
             f"<InterviewSessionRecord {self.id!s} {self.title!r} "
             f"status={self.status!r}>"
+        )
+
+
+class InterviewQuestionRecord(Base):
+    """One question asked in an interview session, optionally a follow-up.
+
+    The text the candidate hears, its position in the run, and — when it is a
+    follow-up — the question it hangs off. ``interview_sessions`` owns these
+    rows; nothing here duplicates the session's own state.
+
+    Design notes
+    ------------
+    * **Follow-ups are rows, not columns.** ``parent_question_id`` is a nullable
+      self-referencing foreign key, so "tell me more about that" is a second row
+      pointing at the first. A nullable column cannot express a third level or a
+      sibling follow-up, and a JSONB "sub_questions" blob would make "every
+      question in this session" a scan instead of a join. ``NO ACTION`` is not
+      used: the parent link is ``ON DELETE CASCADE`` because a follow-up only
+      means something in the context of the question it answers, so a deleted
+      parent takes its follow-ups with it. ``ck_interview_questions_not_own_parent``
+      refuses the one-row cycle (a question that is its own follow-up); longer
+      chains are the writer's responsibility because a CHECK cannot walk the
+      table.
+    * **``(session_id, question_order)`` is unique, and that unique index is the
+      ``session_id`` index.** Exactly the rule ``questions`` already follows for
+      ``(quiz_id, question_order)``: two questions cannot occupy position 3 of
+      the same session, so a retry or a double-submitted generation cannot leave
+      two "Question 3" rows for the UI to pick between arbitrarily. Because the
+      constraint already indexes ``session_id`` as its leading column, no
+      separate ``ix_interview_questions_session_id`` is created — it would be a
+      duplicate B-tree with every insert paying for it again.
+    * **The ordering is flat across the session, follow-ups included.**
+      ``question_order`` numbers the questions in the order they were asked, so a
+      follow-up occupies its own position rather than sharing its parent's; the
+      tree is expressed by ``parent_question_id`` alone. That is what makes the
+      unique constraint agree with the product: the order is the transcript
+      order, and it must be unambiguous.
+    * **``question_order`` is a positive integer**, matching
+      ``questions.question_order``: positions start at 1, and a plain integer
+      keeps reordering a deliberate rewrite of the affected positions instead of
+      a fractional index nothing can explain.
+    * **``question_text`` must not be blank**, matching
+      ``questions.question_text``: an empty prompt is a generation failure, not a
+      question.
+    * **``question_type`` and ``difficulty`` carry no CHECK constraint.** Unlike
+      ``questions.question_type``, whose closed vocabulary reflects the single
+      format the application can render and grade, an interview question is prose:
+      nothing in this repository defines its kinds or difficulty levels, so a
+      tuple here would invent a vocabulary and turn every new label into a
+      migration. They are ``VARCHAR``/``TEXT`` for the same reason
+      ``chat_messages.role`` is: the table records what was asked.
+    * **``expected_answer`` is nullable prose**, not a grading key. A behavioral
+      question has no single right answer, and nothing grades an interview
+      offline; the column is what the interviewer model expected to hear, for
+      display and for a later report.
+    * **``session_id`` is ``ON DELETE CASCADE``**, like ``questions.quiz_id``: a
+      question is not data in its own right, it is the content of one session, so
+      a deliberately deleted session takes its questions with it rather than
+      blocking the delete forever.
+    """
+
+    __tablename__ = INTERVIEW_QUESTIONS_TABLE
+    __table_args__ = (
+        UniqueConstraint(
+            "session_id",
+            "question_order",
+            name="uq_interview_questions_session_id_question_order",
+        ),
+        CheckConstraint(
+            "question_order >= 1",
+            name="ck_interview_questions_question_order_positive",
+        ),
+        CheckConstraint(
+            "length(question_text) > 0",
+            name="ck_interview_questions_question_text_not_blank",
+        ),
+        CheckConstraint(
+            "parent_question_id IS NULL OR parent_question_id <> id",
+            name="ck_interview_questions_not_own_parent",
+        ),
+        Index("ix_interview_questions_parent_question_id", "parent_question_id"),
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        primary_key=True,
+        server_default=text("gen_random_uuid()"),
+    )
+    session_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey(
+            "interview_sessions.id",
+            name="fk_interview_questions_session_id_interview_sessions",
+            ondelete="CASCADE",
+        ),
+        nullable=False,
+    )
+    #: The question this one follows up on; NULL for a first-level question.
+    parent_question_id: Mapped[UUID | None] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey(
+            "interview_questions.id",
+            name="fk_interview_questions_parent_question_id_interview_questions",
+            ondelete="CASCADE",
+        ),
+        nullable=True,
+    )
+    #: 1-based position in the session's transcript; unique per session.
+    question_order: Mapped[int] = mapped_column(Integer, nullable=False)
+    question_text: Mapped[str] = mapped_column(Text, nullable=False)
+    #: The kind of question (behavioral, technical…); no CHECK by design.
+    question_type: Mapped[str] = mapped_column(String(50), nullable=False)
+    #: Difficulty label; NULL when the generator does not assign one.
+    difficulty: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    #: What the interviewer expected to hear; prose, not a grading key.
+    expected_answer: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=text("CURRENT_TIMESTAMP"),
+        nullable=False,
+    )
+
+    session: Mapped[InterviewSessionRecord] = relationship(
+        "InterviewSessionRecord",
+        back_populates="questions",
+    )
+    # Self-referential many-to-one: the question this one follows up on.
+    parent: Mapped[InterviewQuestionRecord | None] = relationship(
+        "InterviewQuestionRecord",
+        back_populates="follow_ups",
+        remote_side="InterviewQuestionRecord.id",
+        passive_deletes="all",
+    )
+    # Reverse side of ``parent``; no column, so no DDL. The database cascades, so
+    # the ORM issues no per-row delete for a removed parent.
+    follow_ups: Mapped[list[InterviewQuestionRecord]] = relationship(
+        "InterviewQuestionRecord",
+        back_populates="parent",
+        passive_deletes="all",
+    )
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return (
+            f"<InterviewQuestionRecord {self.id!s} session={self.session_id!s} "
+            f"order={self.question_order} type={self.question_type!r}>"
         )
 
 
