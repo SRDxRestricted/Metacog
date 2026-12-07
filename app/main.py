@@ -69,8 +69,16 @@ from .transcription import (
 
 __all__ = ["app"]
 
-#: The dev frontend's origin (``frontend/vite.config.ts`` binds 127.0.0.1:5173).
-DEFAULT_ORIGINS = ("http://127.0.0.1:5173", "http://localhost:5173")
+#: Where the frontend is served while it is developed locally
+#: (``frontend/vite.config.ts`` binds 127.0.0.1:5173, ``vite preview`` 4173).
+#: Always allowed, so a local frontend can talk to either a local or a deployed
+#: API; they do not widen what a production browser is allowed to reach.
+DEV_ORIGINS = (
+    "http://127.0.0.1:5173",
+    "http://localhost:5173",
+    "http://127.0.0.1:4173",
+    "http://localhost:4173",
+)
 
 DESCRIPTION = (
     "Metacog's application API. Step 1 reads the uploaded résumé into the lines "
@@ -82,13 +90,38 @@ DESCRIPTION = (
 
 
 def _origins() -> list[str]:
-    """``CORS_ORIGINS`` as a list, or the local dev origins when unset."""
+    """``CORS_ORIGINS`` plus the local dev origins.
+
+    ``CORS_ORIGINS`` is a comma separated list of the deployed frontend's
+    origins, e.g. ``https://metacog.vercel.app``. It is the only way a
+    production origin is allowed: a bare ``*`` is dropped, so the API is never
+    opened to every site.
+    """
     raw = os.environ.get("CORS_ORIGINS", "").strip()
+    origins = [
+        origin.strip().rstrip("/")
+        for origin in raw.split(",")
+        if origin.strip() and origin.strip() != "*"
+    ]
 
-    if not raw:
-        return list(DEFAULT_ORIGINS)
+    for origin in DEV_ORIGINS:
+        if origin not in origins:
+            origins.append(origin)
 
-    return [origin.strip() for origin in raw.split(",") if origin.strip()]
+    return origins
+
+
+def _origin_regex() -> str | None:
+    """``CORS_ORIGIN_REGEX`` for URLs that change per deploy, or ``None``.
+
+    Preview deployments get a new origin per push, so listing them in
+    ``CORS_ORIGINS`` does not work. Set an anchored pattern instead, e.g.
+    ``https://metacog-.*\.vercel\.app``, which keeps the allowance to this
+    project rather than every Vercel site.
+    """
+    raw = os.environ.get("CORS_ORIGIN_REGEX", "").strip()
+
+    return raw or None
 
 
 app = FastAPI(title="Metacog interview API", version="0.1.0", description=DESCRIPTION)
@@ -96,6 +129,7 @@ app = FastAPI(title="Metacog interview API", version="0.1.0", description=DESCRI
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_origins(),
+    allow_origin_regex=_origin_regex(),
     allow_methods=["GET", "POST"],
     allow_headers=["Content-Type"],
     max_age=600,

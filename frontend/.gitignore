@@ -2,3 +2,9 @@ node_modules/
 dist/
 .vite/
 *.local
+.vercel/
+
+# Local environment files (Vercel supplies these as project settings instead).
+.env
+.env.*
+!.env.example
