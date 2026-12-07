@@ -130,6 +130,10 @@ __all__ = [
     "FlashcardReviewRecord",
     "REVIEW_SCHEDULE_TABLE",
     "ReviewScheduleRecord",
+    "DEFAULT_INTERVIEW_SESSION_STATUS",
+    "INTERVIEW_SESSIONS_TABLE",
+    "INTERVIEW_SESSION_STATUSES",
+    "InterviewSessionRecord",
     "UserRecord",
     "WORKSPACE_ROLES",
     "WorkspaceMemberRecord",
@@ -268,6 +272,22 @@ QUIZ_ATTEMPT_STATUSES = ("in_progress", "submitted", "abandoned")
 
 #: Status a new attempt gets: opened, nothing answered yet.
 DEFAULT_QUIZ_ATTEMPT_STATUS = "in_progress"
+
+#: Table holding one row per mock-interview sitting.
+INTERVIEW_SESSIONS_TABLE = "interview_sessions"
+
+#: Interview lifecycle states: ``created`` (row exists, nothing said yet),
+#: ``in_progress`` (started, transcript being recorded), ``completed`` (run
+#: finished), ``abandoned`` (left and closed deliberately — an incomplete run
+#: kept as a record rather than deleted). The CHECK constraint on
+#: ``interview_sessions.status`` is built from this tuple, so adding a state is
+#: a migration that changes both together. ``abandoned`` is here for the same
+#: reason ``quiz_attempts`` has it: a sitting somebody walked away from is a
+#: fact worth keeping, not a row to erase.
+INTERVIEW_SESSION_STATUSES = ("created", "in_progress", "completed", "abandoned")
+
+#: Status a new interview session gets: it exists, but nobody has started it.
+DEFAULT_INTERVIEW_SESSION_STATUS = "created"
 
 #: Roles a message may carry. These are the names the application already uses:
 #: ``src/llm_service.py`` sends ``{"role": "system"|"user"}`` and reads the
@@ -545,6 +565,15 @@ class UserRecord(Base):
         passive_deletes="all",
     )
 
+    # Reverse side of ``InterviewSessionRecord.user``; no column, so no DDL.
+    # ``passive_deletes="all"`` leaves deletes to the database, whose foreign
+    # key is ON DELETE NO ACTION: a user with sittings is refused, not erased.
+    interview_sessions: Mapped[list[InterviewSessionRecord]] = relationship(
+        "InterviewSessionRecord",
+        back_populates="user",
+        passive_deletes="all",
+    )
+
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return f"<UserRecord {self.id!s} {self.email!r}>"
 
@@ -636,6 +665,13 @@ class WorkspaceRecord(Base):
     flashcards: Mapped[list[FlashcardRecord]] = relationship(
         "FlashcardRecord",
         back_populates="workspace",
+    )
+
+    # Reverse side of ``InterviewSessionRecord.workspace``; no column, no DDL.
+    interview_sessions: Mapped[list[InterviewSessionRecord]] = relationship(
+        "InterviewSessionRecord",
+        back_populates="workspace",
+        passive_deletes="all",
     )
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
@@ -2924,6 +2960,161 @@ class FlashcardReviewRecord(Base):
             f"rating={self.rating} at={self.reviewed_at.isoformat()}>"
         )
 
+
+class InterviewSessionRecord(Base):
+    """One mock-interview sitting: the header its transcript and report hang off.
+
+    A session is a run, not a template: it belongs to one workspace, is owned by
+    one user, and may name the uploaded résumé it was built from. It records when
+    the run started, when it ended, and where it stands, so a history list is one
+    indexed read.
+
+    Design notes
+    ------------
+    * **``status`` is constrained** to :data:`INTERVIEW_SESSION_STATUSES`
+      (``created``, ``in_progress``, ``completed``, ``abandoned``), with a CHECK
+      built from that tuple. A session is created before anyone speaks — hence
+      the ``created`` default — moves to ``in_progress`` when it starts, and to
+      ``completed`` when the report is produced. ``abandoned`` keeps a sitting
+      somebody left as a record rather than a row to delete, matching
+      ``quiz_attempts.status``. This is not the documents' ingestion vocabulary:
+      those words describe pipeline work, these describe a person answering
+      questions.
+    * **``started_at`` and ``completed_at`` are nullable**, unlike
+      ``quiz_attempts.started_at``. A row can exist (``created``) before the first
+      question is asked, and NULL is the honest value then — ``CURRENT_TIMESTAMP``
+      at insert would claim a start that never happened. ``completed_at`` is NULL
+      until the run finishes. ``ck_interview_sessions_completed_not_before_start``
+      stops a finish from preceding its start when both are present.
+    * **``workspace_id`` is NOT NULL** so every session is scoped to one
+      workspace and "this workspace's practice history" needs no nullable branch;
+      ``user_id`` is NOT NULL for ownership and "my sessions". Both are indexed:
+      PostgreSQL does not index foreign keys, and these are the two filters the
+      history views use (plus their delete checks).
+    * **``resume_document_id`` is nullable and ``ON DELETE SET NULL``.** A
+      session may be built from an uploaded résumé, but not every one is. The
+      session is the record and must survive the file: deleting a document that
+      an interview used clears this pointer instead of refusing the delete or
+      taking the sitting with it. That is the one place a cascade-ish rule is
+      right here, and the column is nullable precisely so it can become NULL.
+      The reverse direction — a session never deletes a document — is why the
+      index on this column exists: PostgreSQL otherwise scans the whole table to
+      find the rows to null.
+    * **``workspace_id`` and ``user_id`` are ``NO ACTION``.** Deleting a
+      workspace or a user that still has sittings is refused rather than
+      silently cascading somebody's practice history away, matching
+      ``documents`` and ``quiz_attempts``. Clearing them is a deliberate
+      two-step. (``users.id`` still cascades from ``auth.users``, so an auth user
+      with sessions is refused too.)
+    * **``title`` is ``VARCHAR(255)``**, the project's length for a human name
+      (``workspaces.name``, ``documents.file_name``), so a listing can render it
+      and a stray megabyte string is rejected rather than stored.
+    * **``created_at`` / ``updated_at`` have server defaults but no trigger**,
+      matching ``documents``: the columns are never NULL, and a state transition
+      writes ``updated_at`` explicitly so the writer decides what "updated"
+      means.
+    """
+
+    __tablename__ = INTERVIEW_SESSIONS_TABLE
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ("
+            + ", ".join(repr(status) for status in INTERVIEW_SESSION_STATUSES)
+            + ")",
+            name="ck_interview_sessions_status_valid",
+        ),
+        CheckConstraint(
+            "completed_at IS NULL OR started_at IS NULL"
+            " OR completed_at >= started_at",
+            name="ck_interview_sessions_completed_not_before_start",
+        ),
+        Index("ix_interview_sessions_workspace_id", "workspace_id"),
+        Index("ix_interview_sessions_user_id", "user_id"),
+        Index("ix_interview_sessions_resume_document_id", "resume_document_id"),
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        primary_key=True,
+        server_default=text("gen_random_uuid()"),
+    )
+    workspace_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey(
+            "workspaces.id",
+            name="fk_interview_sessions_workspace_id_workspaces",
+            ondelete="NO ACTION",
+        ),
+        nullable=False,
+    )
+    user_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey(
+            "users.id",
+            name="fk_interview_sessions_user_id_users",
+            ondelete="NO ACTION",
+        ),
+        nullable=False,
+    )
+    #: Résumé the questions were built from; NULL when the run needs none.
+    resume_document_id: Mapped[UUID | None] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey(
+            "documents.id",
+            name="fk_interview_sessions_resume_document_id_documents",
+            # The sitting outlives the file it was built from.
+            ondelete="SET NULL",
+        ),
+        nullable=True,
+    )
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    #: One of :data:`INTERVIEW_SESSION_STATUSES`.
+    status: Mapped[str] = mapped_column(
+        String(50),
+        nullable=False,
+        server_default=text(f"'{DEFAULT_INTERVIEW_SESSION_STATUS}'"),
+    )
+    #: NULL until the first question is asked.
+    started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    #: NULL until the run finishes.
+    completed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=text("CURRENT_TIMESTAMP"),
+        nullable=False,
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=text("CURRENT_TIMESTAMP"),
+        nullable=False,
+    )
+
+    workspace: Mapped[WorkspaceRecord] = relationship(
+        "WorkspaceRecord",
+        back_populates="interview_sessions",
+        passive_deletes="all",
+    )
+    user: Mapped[UserRecord] = relationship(
+        "UserRecord",
+        back_populates="interview_sessions",
+        passive_deletes="all",
+    )
+    # One-way on purpose: ``documents`` gains no relationship for this link, and
+    # the nullable foreign key is the database's own SET NULL, not ORM cascade.
+    resume_document: Mapped[DocumentRecord | None] = relationship(
+        "DocumentRecord",
+        passive_deletes="all",
+    )
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return (
+            f"<InterviewSessionRecord {self.id!s} {self.title!r} "
+            f"status={self.status!r}>"
+        )
 
 
 # --------------------------------------------------------------------------- #
