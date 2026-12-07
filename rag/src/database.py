@@ -132,9 +132,11 @@ __all__ = [
     "ReviewScheduleRecord",
     "DEFAULT_INTERVIEW_SESSION_STATUS",
     "INTERVIEW_QUESTIONS_TABLE",
+    "INTERVIEW_RESPONSES_TABLE",
     "INTERVIEW_SESSIONS_TABLE",
     "INTERVIEW_SESSION_STATUSES",
     "InterviewQuestionRecord",
+    "InterviewResponseRecord",
     "InterviewSessionRecord",
     "UserRecord",
     "WORKSPACE_ROLES",
@@ -294,6 +296,10 @@ DEFAULT_INTERVIEW_SESSION_STATUS = "created"
 #: Table holding one row per question asked in an interview session, including
 #: follow-ups (a follow-up names the question it hangs off).
 INTERVIEW_QUESTIONS_TABLE = "interview_questions"
+
+#: Table holding one row per answer a candidate gave to one interview question.
+#: Audio is referenced (``audio_url``), never stored here.
+INTERVIEW_RESPONSES_TABLE = "interview_responses"
 
 #: Roles a message may carry. These are the names the application already uses:
 #: ``src/llm_service.py`` sends ``{"role": "system"|"user"}`` and reads the
@@ -3125,6 +3131,14 @@ class InterviewSessionRecord(Base):
         back_populates="session",
         cascade="all, delete-orphan",
     )
+    # Reverse side of ``InterviewResponseRecord.session``; no column, no DDL.
+    # Delete-orphan: an answer is the session's own content, so a deliberately
+    # deleted session takes its answers with it (the foreign key cascades).
+    responses: Mapped[list[InterviewResponseRecord]] = relationship(
+        "InterviewResponseRecord",
+        back_populates="session",
+        cascade="all, delete-orphan",
+    )
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return (
@@ -3270,11 +3284,145 @@ class InterviewQuestionRecord(Base):
         back_populates="parent",
         passive_deletes="all",
     )
+    # Reverse side of ``InterviewResponseRecord.question``; no column, no DDL.
+    # Delete-orphan: an answer is the candidate's reply to this question, so a
+    # question that is gone cannot leave its answers behind (the FK cascades).
+    responses: Mapped[list[InterviewResponseRecord]] = relationship(
+        "InterviewResponseRecord",
+        back_populates="question",
+        cascade="all, delete-orphan",
+    )
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return (
             f"<InterviewQuestionRecord {self.id!s} session={self.session_id!s} "
             f"order={self.question_order} type={self.question_type!r}>"
+        )
+
+
+class InterviewResponseRecord(Base):
+    """One answer a candidate gave to one interview question.
+
+    The candidate's own words — typed, transcribed, or both — plus a reference to
+    the audio clip they were spoken in. It is the input a report is written from;
+    nothing here duplicates the session's state or the question's text.
+
+    Design notes
+    ------------
+    * **One response per question per session.**
+      ``uq_interview_responses_session_id_question_id`` on
+      ``(session_id, question_id)`` makes "the answer to question 3" a single row
+      the database refuses to duplicate, exactly as ``quiz_attempt_answers``
+      makes one answer per question per attempt. An interview is a single pass —
+      unlike ``quiz_attempts``, a session is not retaken, so a second answer to
+      the same question in one session is a correction that replaces the first,
+      not a second attempt. Retakes are a new session.
+    * **That unique index is also the ``session_id`` index**, the rule
+      ``questions`` and ``interview_questions`` already follow: its leading column
+      is ``session_id``, so "every answer in this session" and the session-side
+      cascade are served without a duplicate B-tree.
+      ``ix_interview_responses_question_id`` covers the other direction ("the
+      answer to this question") and the question-side cascade check.
+    * **``session_id`` and ``question_id`` are both NOT NULL**, though ``question_id``
+      already implies a session. The column is kept because it is the honest scope
+      of the unique rule and the filter a transcript read uses, and because the two
+      cascades then never disagree. The database cannot check that the question
+      belongs to that session without a composite key on ``interview_questions``,
+      which would modify an existing table; the writer must set both consistently,
+      and the composite unique key is what makes a contradictory pair visible.
+    * **Both foreign keys are ``ON DELETE CASCADE``.** A response is content: the
+      candidate's reply to a question in a session. If either is deleted — and a
+      question only goes when its session does, or as a deliberate removal — the
+      response has no question to answer and no session to belong to. ``CASCADE``
+      also keeps the two paths consistent: with ``NO ACTION`` on the question, a
+      session delete would fail, because the question cascade would hit responses
+      the session cascade was still holding.
+    * **Three nullable content columns, one nullable file reference.**
+      ``response_text`` is what the candidate typed; ``transcript`` is what speech
+      to text produced for the recording; a run may have either, both (typed text
+      plus a transcript), or neither yet (audio recorded, not transcribed). No
+      CHECK forces one to be present: an empty answer is a real outcome a report
+      should show, and a NOT NULL would make it unrepresentable.
+    * **``audio_url`` is a reference, not the audio.** The column holds a URL or an
+      object-storage key; PostgreSQL is not a blob store, and a byte array here
+      would bloat every backup and row read for a file nothing queries. ``TEXT``
+      so a signed URL or a long key is never truncated.
+    * **``response_duration_seconds`` is nullable and checked non-negative.**
+      NULL means it was not measured (a typed answer has no duration); a negative
+      duration is impossible, so ``ck_interview_responses_duration_non_negative``
+      rejects it rather than letting it skew an average later.
+    * **``created_at``** records when the answer was stored, which is what orders a
+      transcript, matching ``interview_questions.created_at``. There is no
+      ``updated_at``: a correction replaces the row and gets a new timestamp, so
+      "when was this said" stays honest.
+    """
+
+    __tablename__ = INTERVIEW_RESPONSES_TABLE
+    __table_args__ = (
+        UniqueConstraint(
+            "session_id",
+            "question_id",
+            name="uq_interview_responses_session_id_question_id",
+        ),
+        CheckConstraint(
+            "response_duration_seconds IS NULL OR response_duration_seconds >= 0",
+            name="ck_interview_responses_duration_non_negative",
+        ),
+        Index("ix_interview_responses_question_id", "question_id"),
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        primary_key=True,
+        server_default=text("gen_random_uuid()"),
+    )
+    session_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey(
+            "interview_sessions.id",
+            name="fk_interview_responses_session_id_interview_sessions",
+            ondelete="CASCADE",
+        ),
+        nullable=False,
+    )
+    question_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey(
+            "interview_questions.id",
+            name="fk_interview_responses_question_id_interview_questions",
+            ondelete="CASCADE",
+        ),
+        nullable=False,
+    )
+    #: What the candidate typed; NULL when the answer arrived as audio only.
+    response_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    #: Speech-to-text output for ``audio_url``; NULL until transcription runs.
+    transcript: Mapped[str | None] = mapped_column(Text, nullable=True)
+    #: URL or storage key for the recording; the audio itself is not in Postgres.
+    audio_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    #: Length of the recording in whole seconds; NULL when not measured.
+    response_duration_seconds: Mapped[int | None] = mapped_column(
+        Integer, nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=text("CURRENT_TIMESTAMP"),
+        nullable=False,
+    )
+
+    session: Mapped[InterviewSessionRecord] = relationship(
+        "InterviewSessionRecord",
+        back_populates="responses",
+    )
+    question: Mapped[InterviewQuestionRecord] = relationship(
+        "InterviewQuestionRecord",
+        back_populates="responses",
+    )
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return (
+            f"<InterviewResponseRecord {self.id!s} session={self.session_id!s} "
+            f"question={self.question_id!s}>"
         )
 
 
