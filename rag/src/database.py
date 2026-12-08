@@ -64,6 +64,7 @@ from sqlalchemy import (
     DateTime,
     Double,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
     Numeric,
@@ -106,6 +107,7 @@ __all__ = [
     "INGESTION_STAGES",
     "QUESTIONS_TABLE",
     "QUESTION_OPTIONS_TABLE",
+    "QUESTION_TOPICS_TABLE",
     "QUESTION_TYPES",
     "QUIZ_ATTEMPTS_TABLE",
     "QUIZ_ATTEMPT_ANSWERS_TABLE",
@@ -113,6 +115,7 @@ __all__ = [
     "QUIZ_QUESTION_SOURCES_TABLE",
     "DEFAULT_QUIZ_ATTEMPT_STATUS",
     "QuestionOptionRecord",
+    "QuestionTopicRecord",
     "QuizAttemptAnswerRecord",
     "QuizAttemptRecord",
     "QuizQuestionSourceRecord",
@@ -124,6 +127,20 @@ __all__ = [
     "QUIZ_STATUSES",
     "QuestionRecord",
     "QuizRecord",
+    "FLASHCARD_REVIEWS_TABLE",
+    "FlashcardReviewRecord",
+    "REVIEW_SCHEDULE_TABLE",
+    "ReviewScheduleRecord",
+    "DEFAULT_INTERVIEW_SESSION_STATUS",
+    "INTERVIEW_EVALUATIONS_TABLE",
+    "INTERVIEW_QUESTIONS_TABLE",
+    "INTERVIEW_RESPONSES_TABLE",
+    "INTERVIEW_SESSIONS_TABLE",
+    "INTERVIEW_SESSION_STATUSES",
+    "InterviewEvaluationRecord",
+    "InterviewQuestionRecord",
+    "InterviewResponseRecord",
+    "InterviewSessionRecord",
     "UserRecord",
     "WORKSPACE_ROLES",
     "WorkspaceMemberRecord",
@@ -230,8 +247,20 @@ QUIZ_ATTEMPT_ANSWERS_TABLE = "quiz_attempt_answers"
 #: Table holding one row per topic in the study taxonomy.
 TOPICS_TABLE = "topics"
 
+#: Table joining a question to the topics it assesses.
+QUESTION_TOPICS_TABLE = "question_topics"
+
 #: Table holding one study card: a front prompt and a back answer.
 FLASHCARDS_TABLE = "flashcards"
+
+#: Table holding one user's review state for one flashcard: when the card is
+#: due and the figures the scheduler advances (interval, ease, repetitions,
+#: lapses). One row per (user, flashcard).
+REVIEW_SCHEDULE_TABLE = "review_schedule"
+
+#: Table holding the append-only history of reviews: one row per time a learner
+#: rated a card, so the schedule's current state can always be explained.
+FLASHCARD_REVIEWS_TABLE = "flashcard_reviews"
 
 #: Table holding one row per (workspace, user, topic) mastery figure.
 TOPIC_MASTERY_TABLE = "topic_mastery"
@@ -250,6 +279,34 @@ QUIZ_ATTEMPT_STATUSES = ("in_progress", "submitted", "abandoned")
 
 #: Status a new attempt gets: opened, nothing answered yet.
 DEFAULT_QUIZ_ATTEMPT_STATUS = "in_progress"
+
+#: Table holding one row per mock-interview sitting.
+INTERVIEW_SESSIONS_TABLE = "interview_sessions"
+
+#: Interview lifecycle states: ``created`` (row exists, nothing said yet),
+#: ``in_progress`` (started, transcript being recorded), ``completed`` (run
+#: finished), ``abandoned`` (left and closed deliberately — an incomplete run
+#: kept as a record rather than deleted). The CHECK constraint on
+#: ``interview_sessions.status`` is built from this tuple, so adding a state is
+#: a migration that changes both together. ``abandoned`` is here for the same
+#: reason ``quiz_attempts`` has it: a sitting somebody walked away from is a
+#: fact worth keeping, not a row to erase.
+INTERVIEW_SESSION_STATUSES = ("created", "in_progress", "completed", "abandoned")
+
+#: Status a new interview session gets: it exists, but nobody has started it.
+DEFAULT_INTERVIEW_SESSION_STATUS = "created"
+
+#: Table holding one row per question asked in an interview session, including
+#: follow-ups (a follow-up names the question it hangs off).
+INTERVIEW_QUESTIONS_TABLE = "interview_questions"
+
+#: Table holding one row per answer a candidate gave to one interview question.
+#: Audio is referenced (``audio_url``), never stored here.
+INTERVIEW_RESPONSES_TABLE = "interview_responses"
+
+#: Table holding one scored evaluation of an interview session. A session may be
+#: evaluated more than once (a re-run, a newer model), each run its own row.
+INTERVIEW_EVALUATIONS_TABLE = "interview_evaluations"
 
 #: Roles a message may carry. These are the names the application already uses:
 #: ``src/llm_service.py`` sends ``{"role": "system"|"user"}`` and reads the
@@ -517,6 +574,25 @@ class UserRecord(Base):
         back_populates="creator",
     )
 
+    # Reverse side of ``ReviewScheduleRecord.user``; no column, so no DDL.
+    # ``passive_deletes="all"`` leaves the delete to the database: the foreign
+    # key is ON DELETE CASCADE, so a removed user takes their review rows with
+    # them instead of the ORM nulling a NOT NULL column and failing.
+    review_schedules: Mapped[list[ReviewScheduleRecord]] = relationship(
+        "ReviewScheduleRecord",
+        back_populates="user",
+        passive_deletes="all",
+    )
+
+    # Reverse side of ``InterviewSessionRecord.user``; no column, so no DDL.
+    # ``passive_deletes="all"`` leaves deletes to the database, whose foreign
+    # key is ON DELETE NO ACTION: a user with sittings is refused, not erased.
+    interview_sessions: Mapped[list[InterviewSessionRecord]] = relationship(
+        "InterviewSessionRecord",
+        back_populates="user",
+        passive_deletes="all",
+    )
+
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return f"<UserRecord {self.id!s} {self.email!r}>"
 
@@ -608,6 +684,13 @@ class WorkspaceRecord(Base):
     flashcards: Mapped[list[FlashcardRecord]] = relationship(
         "FlashcardRecord",
         back_populates="workspace",
+    )
+
+    # Reverse side of ``InterviewSessionRecord.workspace``; no column, no DDL.
+    interview_sessions: Mapped[list[InterviewSessionRecord]] = relationship(
+        "InterviewSessionRecord",
+        back_populates="workspace",
+        passive_deletes="all",
     )
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
@@ -1611,6 +1694,14 @@ class QuestionRecord(Base):
         back_populates="question",
         cascade="all, delete-orphan",
     )
+    # Reverse side of ``QuestionTopicRecord.question``; no column, no DDL.
+    # Delete-orphan, like ``options`` and ``sources``: a question owns its topic
+    # links, so they go with it (the foreign key cascades too).
+    topics: Mapped[list[QuestionTopicRecord]] = relationship(
+        "QuestionTopicRecord",
+        back_populates="question",
+        cascade="all, delete-orphan",
+    )
     # Reverse side of ``QuizAttemptAnswerRecord.question``; no column, no DDL.
     # No cascade: an answered question cannot be deleted (``NO ACTION``), so the
     # ORM must not remove or null the answers on its own.
@@ -2235,10 +2326,101 @@ class TopicRecord(Base):
         back_populates="topic",
         passive_deletes="all",
     )
+    # Reverse side of ``QuestionTopicRecord.topic``; no column, so no DDL.
+    # ``passive_deletes="all"`` leaves removal to the database's CASCADE: a
+    # link carries no history, so it must never stop a topic being deleted.
+    questions: Mapped[list[QuestionTopicRecord]] = relationship(
+        "QuestionTopicRecord",
+        back_populates="topic",
+        passive_deletes="all",
+    )
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         parent = "-" if self.parent_topic_id is None else str(self.parent_topic_id)
         return f"<TopicRecord {self.id!s} name={self.name!r} parent={parent}>"
+
+
+class QuestionTopicRecord(Base):
+    """The topics a question assesses — a link between ``questions`` and
+    ``topics``, not an entity of its own.
+
+    A generated multiple-choice question may target more than one topic ("what
+    does backpropagation compute?" is both *Backpropagation* and *Gradients*),
+    and a topic is assessed by many questions, so the two tables are joined
+    many-to-many through this one.
+
+    Design notes
+    ------------
+    * **The primary key is ``(question_id, topic_id)``.** A link is a *fact
+      about a pair* — "question Q assesses topic T" — so no surrogate id is
+      invented, the composite key states that the same topic cannot be attached
+      to a question twice, and a repeat is a primary-key violation rather than a
+      duplicate row reads must de-duplicate. Nothing else enforces that rule.
+    * **Both foreign keys are ``ON DELETE CASCADE``, and only the link is lost.**
+      The row is a link; a question and a topic are the data. Deleting a
+      question (directly, or with its quiz, which ``questions`` already
+      cascades from) drops its topic links, never a topic. Deleting a topic —
+      including a whole branch removed by the self-referencing cascade — drops
+      the links pointing at it, never a question. ``NO ACTION`` would make a
+      topic undeletable while any question mentioned it and would break the
+      topic tree's own delete, which is a worse failure than forgetting an
+      association.
+    * **Only ``ix_question_topics_topic_id`` is added.** The composite primary
+      key already indexes ``(question_id, topic_id)``, and its leading column
+      serves "the topics of this question" and the question-side cascade, so a
+      separate ``question_id`` index would duplicate the left side of that
+      B-tree and only add write cost. The reverse lookup — "which questions
+      assess this topic", and the topic-side cascade — has no usable index
+      otherwise, because PostgreSQL does not index foreign keys.
+    * **No timestamps, no weight, no confidence.** The link records membership
+      only; the strength of the association (primary versus secondary topic,
+      a weight) is not something the application computes today, and inventing a
+      column for it would silently claim a policy nobody chose. Mastery stays on
+      ``topic_mastery``, where it is scoped by workspace and user rather than by
+      question.
+    * **Topics are global, question links are not user-scoped.** Who may *see* a
+      question is decided by its quiz and workspace, exactly as ``questions``
+      already works; this table adds no ownership of its own.
+    """
+
+    __tablename__ = QUESTION_TOPICS_TABLE
+    __table_args__ = (
+        Index("ix_question_topics_topic_id", "topic_id"),
+    )
+
+    question_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey(
+            "questions.id",
+            name="fk_question_topics_question_id_questions",
+            ondelete="CASCADE",
+        ),
+        primary_key=True,
+    )
+    topic_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey(
+            "topics.id",
+            name="fk_question_topics_topic_id_topics",
+            ondelete="CASCADE",
+        ),
+        primary_key=True,
+    )
+
+    question: Mapped[QuestionRecord] = relationship(
+        "QuestionRecord",
+        back_populates="topics",
+    )
+    topic: Mapped[TopicRecord] = relationship(
+        "TopicRecord",
+        back_populates="questions",
+    )
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return (
+            f"<QuestionTopicRecord question={self.question_id!s} "
+            f"topic={self.topic_id!s}>"
+        )
 
 
 class TopicMasteryRecord(Base):
@@ -2439,8 +2621,9 @@ class FlashcardRecord(Base):
       chunk is deleted).
     * **``created_at`` only.** A card is an object, not a running figure: when it
       was written is the useful fact, and editing text rewrites ``front_text`` /
-      ``back_text`` in place. Revision state belongs to the review tables that
-      module 5 adds later.
+      ``back_text`` in place. Revision state lives in ``review_schedule``, one
+      row per learner, because a card is shared material while how well *you*
+      know it is personal.
     """
 
     __tablename__ = FLASHCARDS_TABLE
@@ -2506,9 +2689,952 @@ class FlashcardRecord(Base):
         passive_deletes="all",
     )
 
+    # Reverse side of ``ReviewScheduleRecord.flashcard``; no column, so no DDL.
+    # ``passive_deletes="all"``: ``fk_review_schedule_flashcard_id_flashcards``
+    # is ON DELETE CASCADE, so PostgreSQL removes every learner's schedule for
+    # a deleted card — a schedule with no card has nothing left to schedule.
+    review_schedules: Mapped[list[ReviewScheduleRecord]] = relationship(
+        "ReviewScheduleRecord",
+        back_populates="flashcard",
+        passive_deletes="all",
+    )
+
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         source = "-" if self.source_chunk_id is None else str(self.source_chunk_id)
         return f"<FlashcardRecord {self.id!s} source_chunk={source} {self.front_text[:40]!r}>"
+
+
+class ReviewScheduleRecord(Base):
+    """One learner's review state for one card: when to show it, and how often.
+
+    A card (``flashcards``) is shared course material; how well a person knows
+    it is not. The same card therefore has one schedule per learner, and the
+    unique constraint below is what keeps it at exactly one: two rows for the
+    same pair would let "when is this due?" return two answers.
+
+    Design notes
+    ------------
+    * **The figures are the classic SM-2 vocabulary.** ``ease_factor`` 2.50,
+      ``repetitions`` 0, ``lapses`` 0 and ``interval_days`` 0 are the values a
+      brand-new card starts with in the widely used SM-2 family of schedulers.
+      Storing them by those names means an implementation has a home for the
+      numbers it maintains without this table choosing an algorithm for it.
+    * **No scheduler exists in this codebase, so none is invented here.**
+      Nothing in ``rag/src`` computes an interval; the only related code is the
+      browser's ``reviewInterval()`` in ``frontend/src/lib/skills.ts``, which is
+      a display heuristic over localStorage topic ratings (shorter gap for a
+      weaker rating), not a per-card scheduler and not a value this table could
+      adopt without inventing a mapping. The defaults are therefore the neutral
+      starting state, and how a review advances them is the writer's decision —
+      this table records it rather than smuggling a policy into a DEFAULT or a
+      trigger.
+    * **``due_at`` is the query key, not a derived column.** It is
+      ``TIMESTAMPTZ`` and stored explicitly: "what should I review now" is
+      ``due_at <= now()``, which is one indexed range scan, and a scheduler may
+      legitimately pull a card forward (a lapse) or push it back (an override)
+      by writing this value, which a computed ``created_at + interval`` could
+      not express. ``interval_days`` is the *policy's* interval, ``due_at`` the
+      *outcome*; keeping both means an audit can compare them without undoing
+      arithmetic.
+    * **``ease_factor`` is ``NUMERIC(5,2)``, not a float.** Ease is multiplied
+      and compared against a floor (SM-2 clamps it at 1.30) and a threshold
+      comparison must be exact; binary floating point cannot hold 2.50 exactly.
+      ``(5,2)`` allows 999.99, far beyond any real ease value.
+    * **The counters cannot go negative and ease cannot be zero or negative.**
+      ``ck_review_schedule_interval_days_non_negative``,
+      ``ck_review_schedule_repetitions_non_negative``,
+      ``ck_review_schedule_lapses_non_negative`` and
+      ``ck_review_schedule_ease_factor_positive`` stop a decrement bug or a
+      hand-written row from storing a state no scheduler could produce (a
+      negative interval would schedule a card in the past forever).
+    * **``ON DELETE CASCADE`` on both foreign keys.** This is per-user activity
+      state, like ``quiz_attempts``, not the product's record of progress like
+      ``topic_mastery``: if the learner is deleted their schedules have no
+      owner, and if the card is deleted there is nothing to review. ``NO ACTION``
+      would instead make a card undeletable and block an account cleanup.
+      ``flashcard_id`` cannot be ``SET NULL`` — it is NOT NULL by design, since
+      an unattached schedule would not say what it schedules.
+    * **``updated_at`` has a server default but no trigger**, matching
+      ``documents`` and ``topic_mastery``: it is set on insert so it is never
+      NULL, and each write that advances the schedule records its own instant.
+    """
+
+    __tablename__ = REVIEW_SCHEDULE_TABLE
+    __table_args__ = (
+        # One schedule per learner per card; its leading column is user_id.
+        UniqueConstraint(
+            "user_id",
+            "flashcard_id",
+            name="uq_review_schedule_user_flashcard",
+        ),
+        CheckConstraint(
+            "interval_days >= 0",
+            name="ck_review_schedule_interval_days_non_negative",
+        ),
+        CheckConstraint(
+            "repetitions >= 0",
+            name="ck_review_schedule_repetitions_non_negative",
+        ),
+        CheckConstraint(
+            "lapses >= 0",
+            name="ck_review_schedule_lapses_non_negative",
+        ),
+        CheckConstraint(
+            "ease_factor > 0",
+            name="ck_review_schedule_ease_factor_positive",
+        ),
+        # The unique key covers user_id; the card side and the due sweep do not.
+        Index("ix_review_schedule_flashcard_id", "flashcard_id"),
+        Index("ix_review_schedule_due_at", "due_at"),
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        primary_key=True,
+        server_default=text("gen_random_uuid()"),
+    )
+    flashcard_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey(
+            "flashcards.id",
+            name="fk_review_schedule_flashcard_id_flashcards",
+            ondelete="CASCADE",
+        ),
+        nullable=False,
+    )
+    user_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey(
+            "users.id",
+            name="fk_review_schedule_user_id_users",
+            ondelete="CASCADE",
+        ),
+        nullable=False,
+    )
+    #: When the card should next be shown. Written by the scheduler, not
+    #: computed from ``created_at``, so an override is expressible.
+    due_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    #: Interval the scheduler last chose, in whole days (0 = never reviewed).
+    interval_days: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0")
+    )
+    #: SM-2 ease factor; 2.50 is the standard starting value.
+    ease_factor: Mapped[Decimal] = mapped_column(
+        Numeric(5, 2), nullable=False, server_default=text("2.50")
+    )
+    #: Consecutive successful reviews (reset by a lapse in SM-2).
+    repetitions: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0")
+    )
+    #: Times the learner forgot the card; kept for statistics and penalty logic.
+    lapses: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=text("CURRENT_TIMESTAMP"),
+        nullable=False,
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=text("CURRENT_TIMESTAMP"),
+        nullable=False,
+    )
+
+    flashcard: Mapped[FlashcardRecord] = relationship(
+        "FlashcardRecord",
+        back_populates="review_schedules",
+        passive_deletes="all",
+    )
+    user: Mapped[UserRecord] = relationship(
+        "UserRecord",
+        back_populates="review_schedules",
+        passive_deletes="all",
+    )
+
+    # Reverse side of ``FlashcardReviewRecord.schedule``; no column, so no DDL.
+    # No ORM cascade and ``passive_deletes="all"``: the foreign key is NO ACTION,
+    # so the database refuses to delete a schedule that still has history rather
+    # than the ORM quietly erasing it (or nulling a NOT NULL column).
+    reviews: Mapped[list[FlashcardReviewRecord]] = relationship(
+        "FlashcardReviewRecord",
+        back_populates="schedule",
+        passive_deletes="all",
+    )
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return (
+            f"<ReviewScheduleRecord card={self.flashcard_id!s} "
+            f"user={self.user_id!s} due={self.due_at.isoformat()} "
+            f"interval={self.interval_days}d ease={self.ease_factor}>"
+        )
+
+
+class FlashcardReviewRecord(Base):
+    """One review event: how a learner rated a card, and what it changed.
+
+    The append-only counterpart to ``review_schedule``. The schedule holds the
+    *current* state (when the card is next due, its interval, ease and
+    counters); this table holds every past rating, one row each, so "how did
+    this card get a 41-day interval?" is answerable without trusting a single
+    mutable row. Nothing here is updated in place: a review is an event.
+
+    Design notes
+    ------------
+    * **``rating`` is the SM-2 quality scale, 0…5.** The scheduler this table
+      belongs to is the SM-2 family — ``review_schedule`` already stores that
+      algorithm's exact state (``ease_factor`` starting at 2.50, ``repetitions``,
+      ``lapses``), and SM-2 grades each recall from 0 (blackout) to 5 (perfect).
+      No other rating scale exists in this project that a flashcard could use:
+      the application's 0-100 numbers are *topic* scores from quiz and interview
+      sessions (``frontend/src/lib/skills.ts``), derived in the browser from
+      localStorage and not a per-card judgment. So the check is
+      ``rating BETWEEN 0 AND 5`` — the standard scale, not an invented one. In
+      SM-2 a rating below
+      3 is a lapse, which is why ``review_schedule.lapses`` and
+      ``repetitions`` move the way they do.
+    * **``previous_interval`` / ``next_interval`` are the before/after values of
+      ``review_schedule.interval_days`` for this review**, both nullable. They are
+      recorded rather than recomputed because the schedule is mutable: once the
+      next review advances it, the interval this rating produced is only
+      recoverable from this row. NULL means the writer did not record it (a
+      first review has nothing to compare against, and a caller may log a rating
+      before a scheduler has chosen the next interval) — ``0`` would be a claim
+      about the schedule, which is different.
+    * **The current state is deliberately not duplicated here.** ``due_at``,
+      ``ease_factor``, ``repetitions``, ``lapses`` and the authoritative
+      ``interval_days`` stay on ``review_schedule``; copying them into every
+      review would let the two disagree and give "what is due?" two answers. A
+      review row says what happened; the schedule says where things stand.
+    * **``reviewed_at`` is when the learner answered**, not when the row was
+      written; ``CURRENT_TIMESTAMP`` is the default so it is correct when the
+      writer omits it, and an importer or backfill may set the real instant.
+    * **``ON DELETE NO ACTION`` protects history.** Deleting a schedule — or a
+      card, whose cascade reaches these rows through ``review_schedule`` — is
+      refused while reviews exist, so a cleanup can never silently erase the
+      record of what somebody studied. That is the same asymmetry
+      ``quiz_attempt_answers`` uses for ``question_id``: the child that is merely
+      *content* cascades, the child that is *history* does not. Clearing history
+      is therefore an explicit statement, and the ORM confirms it by issuing no
+      implicit delete (``passive_deletes="all"`` on the parent side).
+    * **No unique constraint, no ``updated`` column.** Two reviews of the same
+      card at the same instant are two events, not a duplicate, and a review is
+      never edited — the next review is a new row.
+    """
+
+    __tablename__ = FLASHCARD_REVIEWS_TABLE
+    __table_args__ = (
+        CheckConstraint(
+            "rating >= 0 AND rating <= 5",
+            name="ck_flashcard_reviews_rating_range",
+        ),
+        CheckConstraint(
+            "previous_interval IS NULL OR previous_interval >= 0",
+            name="ck_flashcard_reviews_previous_interval_non_negative",
+        ),
+        CheckConstraint(
+            "next_interval IS NULL OR next_interval >= 0",
+            name="ck_flashcard_reviews_next_interval_non_negative",
+        ),
+        Index("ix_flashcard_reviews_schedule_id", "schedule_id"),
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        primary_key=True,
+        server_default=text("gen_random_uuid()"),
+    )
+    schedule_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey(
+            "review_schedule.id",
+            name="fk_flashcard_reviews_schedule_id_review_schedule",
+            ondelete="NO ACTION",
+        ),
+        nullable=False,
+    )
+    #: SM-2 quality, 0 (blackout) … 5 (perfect recall); below 3 is a lapse.
+    rating: Mapped[int] = mapped_column(Integer, nullable=False)
+    reviewed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=text("CURRENT_TIMESTAMP"),
+        nullable=False,
+    )
+    #: ``review_schedule.interval_days`` before this review (NULL if unrecorded).
+    previous_interval: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    #: The interval this review produced (NULL if no scheduler ran yet).
+    next_interval: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+    schedule: Mapped[ReviewScheduleRecord] = relationship(
+        "ReviewScheduleRecord",
+        back_populates="reviews",
+        passive_deletes="all",
+    )
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return (
+            f"<FlashcardReviewRecord schedule={self.schedule_id!s} "
+            f"rating={self.rating} at={self.reviewed_at.isoformat()}>"
+        )
+
+
+class InterviewSessionRecord(Base):
+    """One mock-interview sitting: the header its transcript and report hang off.
+
+    A session is a run, not a template: it belongs to one workspace, is owned by
+    one user, and may name the uploaded résumé it was built from. It records when
+    the run started, when it ended, and where it stands, so a history list is one
+    indexed read.
+
+    Design notes
+    ------------
+    * **``status`` is constrained** to :data:`INTERVIEW_SESSION_STATUSES`
+      (``created``, ``in_progress``, ``completed``, ``abandoned``), with a CHECK
+      built from that tuple. A session is created before anyone speaks — hence
+      the ``created`` default — moves to ``in_progress`` when it starts, and to
+      ``completed`` when the report is produced. ``abandoned`` keeps a sitting
+      somebody left as a record rather than a row to delete, matching
+      ``quiz_attempts.status``. This is not the documents' ingestion vocabulary:
+      those words describe pipeline work, these describe a person answering
+      questions.
+    * **``started_at`` and ``completed_at`` are nullable**, unlike
+      ``quiz_attempts.started_at``. A row can exist (``created``) before the first
+      question is asked, and NULL is the honest value then — ``CURRENT_TIMESTAMP``
+      at insert would claim a start that never happened. ``completed_at`` is NULL
+      until the run finishes. ``ck_interview_sessions_completed_not_before_start``
+      stops a finish from preceding its start when both are present.
+    * **``workspace_id`` is NOT NULL** so every session is scoped to one
+      workspace and "this workspace's practice history" needs no nullable branch;
+      ``user_id`` is NOT NULL for ownership and "my sessions". Both are indexed:
+      PostgreSQL does not index foreign keys, and these are the two filters the
+      history views use (plus their delete checks).
+    * **``resume_document_id`` is nullable and ``ON DELETE SET NULL``.** A
+      session may be built from an uploaded résumé, but not every one is. The
+      session is the record and must survive the file: deleting a document that
+      an interview used clears this pointer instead of refusing the delete or
+      taking the sitting with it. That is the one place a cascade-ish rule is
+      right here, and the column is nullable precisely so it can become NULL.
+      The reverse direction — a session never deletes a document — is why the
+      index on this column exists: PostgreSQL otherwise scans the whole table to
+      find the rows to null.
+    * **``workspace_id`` and ``user_id`` are ``NO ACTION``.** Deleting a
+      workspace or a user that still has sittings is refused rather than
+      silently cascading somebody's practice history away, matching
+      ``documents`` and ``quiz_attempts``. Clearing them is a deliberate
+      two-step. (``users.id`` still cascades from ``auth.users``, so an auth user
+      with sessions is refused too.)
+    * **``title`` is ``VARCHAR(255)``**, the project's length for a human name
+      (``workspaces.name``, ``documents.file_name``), so a listing can render it
+      and a stray megabyte string is rejected rather than stored.
+    * **``role`` and ``difficulty`` describe the planned run**, as the schema
+      diagram shows: the job the interview targets ("Backend Engineer") and the
+      level it was built for ("senior"). Both are nullable because a session can
+      exist before either is chosen, and neither is constrained to a closed
+      vocabulary — nothing in the application defines one, and a typo in a label
+      is not a broken row. Per-question difficulty stays on the question, which is
+      what a report grades.
+    * **``created_at`` / ``updated_at`` have server defaults but no trigger**,
+      matching ``documents``: the columns are never NULL, and a state transition
+      writes ``updated_at`` explicitly so the writer decides what "updated"
+      means.
+    """
+
+    __tablename__ = INTERVIEW_SESSIONS_TABLE
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ("
+            + ", ".join(repr(status) for status in INTERVIEW_SESSION_STATUSES)
+            + ")",
+            name="ck_interview_sessions_status_valid",
+        ),
+        CheckConstraint(
+            "completed_at IS NULL OR started_at IS NULL"
+            " OR completed_at >= started_at",
+            name="ck_interview_sessions_completed_not_before_start",
+        ),
+        Index("ix_interview_sessions_workspace_id", "workspace_id"),
+        Index("ix_interview_sessions_user_id", "user_id"),
+        Index("ix_interview_sessions_resume_document_id", "resume_document_id"),
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        primary_key=True,
+        server_default=text("gen_random_uuid()"),
+    )
+    workspace_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey(
+            "workspaces.id",
+            name="fk_interview_sessions_workspace_id_workspaces",
+            ondelete="NO ACTION",
+        ),
+        nullable=False,
+    )
+    user_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey(
+            "users.id",
+            name="fk_interview_sessions_user_id_users",
+            ondelete="NO ACTION",
+        ),
+        nullable=False,
+    )
+    #: Résumé the questions were built from; NULL when the run needs none.
+    resume_document_id: Mapped[UUID | None] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey(
+            "documents.id",
+            name="fk_interview_sessions_resume_document_id_documents",
+            # The sitting outlives the file it was built from.
+            ondelete="SET NULL",
+        ),
+        nullable=True,
+    )
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    #: Target role the run rehearses (e.g. "Backend Engineer"); NULL if unset.
+    role: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    #: Planned level of the run (e.g. "senior"); NULL if unset. Per-question
+    #: difficulty is ``InterviewQuestionRecord.difficulty``.
+    difficulty: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    #: One of :data:`INTERVIEW_SESSION_STATUSES`.
+    status: Mapped[str] = mapped_column(
+        String(50),
+        nullable=False,
+        server_default=text(f"'{DEFAULT_INTERVIEW_SESSION_STATUS}'"),
+    )
+    #: NULL until the first question is asked.
+    started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    #: NULL until the run finishes.
+    completed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    #: When the session row was created (the run's start is ``started_at``).
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=text("CURRENT_TIMESTAMP"),
+        nullable=False,
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=text("CURRENT_TIMESTAMP"),
+        nullable=False,
+    )
+
+    workspace: Mapped[WorkspaceRecord] = relationship(
+        "WorkspaceRecord",
+        back_populates="interview_sessions",
+        passive_deletes="all",
+    )
+    user: Mapped[UserRecord] = relationship(
+        "UserRecord",
+        back_populates="interview_sessions",
+        passive_deletes="all",
+    )
+    # One-way on purpose: ``documents`` gains no relationship for this link, and
+    # the nullable foreign key is the database's own SET NULL, not ORM cascade.
+    resume_document: Mapped[DocumentRecord | None] = relationship(
+        "DocumentRecord",
+        passive_deletes="all",
+    )
+    # Reverse side of ``InterviewQuestionRecord.session``; no column, no DDL.
+    # Delete-orphan, like ``QuizRecord.questions``: a question is the session's
+    # own content, so a deliberately deleted session takes its questions with it
+    # (the foreign key cascades in the database too).
+    questions: Mapped[list[InterviewQuestionRecord]] = relationship(
+        "InterviewQuestionRecord",
+        back_populates="session",
+        cascade="all, delete-orphan",
+    )
+    # Reverse side of ``InterviewResponseRecord.session``; no column, no DDL.
+    # Delete-orphan: an answer is the session's own content, so a deliberately
+    # deleted session takes its answers with it (the foreign key cascades).
+    responses: Mapped[list[InterviewResponseRecord]] = relationship(
+        "InterviewResponseRecord",
+        back_populates="session",
+        cascade="all, delete-orphan",
+        # ``interview_responses`` has two keys that touch ``session_id``: its own
+        # foreign key to this table and the composite one through its question.
+        # Both must write the same value, which the database enforces; this only
+        # tells the ORM not to treat the overlap as an accident.
+        overlaps="question,responses",
+    )
+    # Reverse side of ``InterviewEvaluationRecord.session``; no column, no DDL.
+    # Delete-orphan: an evaluation describes one session, so it goes with that
+    # session (the foreign key cascades too). Not a set: a session may be scored
+    # more than once, and every run is kept.
+    evaluations: Mapped[list[InterviewEvaluationRecord]] = relationship(
+        "InterviewEvaluationRecord",
+        back_populates="session",
+        cascade="all, delete-orphan",
+    )
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return (
+            f"<InterviewSessionRecord {self.id!s} {self.title!r} "
+            f"status={self.status!r}>"
+        )
+
+
+class InterviewQuestionRecord(Base):
+    """One question asked in an interview session, optionally a follow-up.
+
+    The text the candidate hears, its position in the run, and — when it is a
+    follow-up — the question it hangs off. ``interview_sessions`` owns these
+    rows; nothing here duplicates the session's own state.
+
+    Design notes
+    ------------
+    * **Follow-ups are rows, not columns.** ``parent_question_id`` is a nullable
+      self-referencing foreign key, so "tell me more about that" is a second row
+      pointing at the first. A nullable column cannot express a third level or a
+      sibling follow-up, and a JSONB "sub_questions" blob would make "every
+      question in this session" a scan instead of a join. ``NO ACTION`` is not
+      used: the parent link is ``ON DELETE CASCADE`` because a follow-up only
+      means something in the context of the question it answers, so a deleted
+      parent takes its follow-ups with it. ``ck_interview_questions_not_own_parent``
+      refuses the one-row cycle (a question that is its own follow-up); longer
+      chains are the writer's responsibility because a CHECK cannot walk the
+      table.
+    * **``source_chunk_id`` is the grounding link the schema diagram shows**: the
+      passage of the uploaded résumé (or workspace material) the question was
+      generated from, stored as ``chunks.id`` — the BIGINT surrogate, never the
+      ``chunk_id`` citation string. It is nullable and ``ON DELETE SET NULL``,
+      exactly like ``flashcards.source_chunk_id``: a question is not deleted
+      because its source passage was, and a hand-written question has no chunk at
+      all. Indexed, so the ``SET NULL`` on a chunk delete does not scan the table.
+    * **``(session_id, question_order)`` is unique, and that unique index is the
+      ``session_id`` index.** Exactly the rule ``questions`` already follows for
+      ``(quiz_id, question_order)``: two questions cannot occupy position 3 of
+      the same session, so a retry or a double-submitted generation cannot leave
+      two "Question 3" rows for the UI to pick between arbitrarily. Because the
+      constraint already indexes ``session_id`` as its leading column, no
+      separate ``ix_interview_questions_session_id`` is created — it would be a
+      duplicate B-tree with every insert paying for it again.
+    * **The ordering is flat across the session, follow-ups included.**
+      ``question_order`` numbers the questions in the order they were asked, so a
+      follow-up occupies its own position rather than sharing its parent's; the
+      tree is expressed by ``parent_question_id`` alone. That is what makes the
+      unique constraint agree with the product: the order is the transcript
+      order, and it must be unambiguous.
+    * **``question_order`` is a positive integer**, matching
+      ``questions.question_order``: positions start at 1, and a plain integer
+      keeps reordering a deliberate rewrite of the affected positions instead of
+      a fractional index nothing can explain.
+    * **``question_text`` must not be blank**, matching
+      ``questions.question_text``: an empty prompt is a generation failure, not a
+      question.
+    * **``question_type`` and ``difficulty`` carry no CHECK constraint.** Unlike
+      ``questions.question_type``, whose closed vocabulary reflects the single
+      format the application can render and grade, an interview question is prose:
+      nothing in this repository defines its kinds or difficulty levels, so a
+      tuple here would invent a vocabulary and turn every new label into a
+      migration. They are ``VARCHAR``/``TEXT`` for the same reason
+      ``chat_messages.role`` is: the table records what was asked.
+    * **``expected_answer`` is nullable prose**, not a grading key. A behavioral
+      question has no single right answer, and nothing grades an interview
+      offline; the column is what the interviewer model expected to hear, for
+      display and for a later report.
+    * **``session_id`` is ``ON DELETE CASCADE``**, like ``questions.quiz_id``: a
+      question is not data in its own right, it is the content of one session, so
+      a deliberately deleted session takes its questions with it rather than
+      blocking the delete forever.
+    """
+
+    __tablename__ = INTERVIEW_QUESTIONS_TABLE
+    __table_args__ = (
+        UniqueConstraint(
+            "session_id",
+            "question_order",
+            name="uq_interview_questions_session_id_question_order",
+        ),
+        # Redundant with the primary key on ``id`` alone, but a composite foreign
+        # key needs this pair as its target: it is how ``interview_responses``
+        # proves its ``session_id`` is the session its question belongs to.
+        UniqueConstraint(
+            "id",
+            "session_id",
+            name="uq_interview_questions_id_session_id",
+        ),
+        CheckConstraint(
+            "question_order >= 1",
+            name="ck_interview_questions_question_order_positive",
+        ),
+        CheckConstraint(
+            "length(question_text) > 0",
+            name="ck_interview_questions_question_text_not_blank",
+        ),
+        CheckConstraint(
+            "parent_question_id IS NULL OR parent_question_id <> id",
+            name="ck_interview_questions_not_own_parent",
+        ),
+        Index("ix_interview_questions_parent_question_id", "parent_question_id"),
+        Index("ix_interview_questions_source_chunk_id", "source_chunk_id"),
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        primary_key=True,
+        server_default=text("gen_random_uuid()"),
+    )
+    session_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey(
+            "interview_sessions.id",
+            name="fk_interview_questions_session_id_interview_sessions",
+            ondelete="CASCADE",
+        ),
+        nullable=False,
+    )
+    #: The question this one follows up on; NULL for a first-level question.
+    parent_question_id: Mapped[UUID | None] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey(
+            "interview_questions.id",
+            name="fk_interview_questions_parent_question_id_interview_questions",
+            ondelete="CASCADE",
+        ),
+        nullable=True,
+    )
+    #: ``chunks.id`` (BIGINT), not the ``chunk_id`` citation string: the résumé
+    #: or document passage the question was generated from, as the schema diagram
+    #: shows. NULL for a question that was not grounded in a chunk.
+    source_chunk_id: Mapped[int | None] = mapped_column(
+        BigInteger,
+        ForeignKey(
+            "chunks.id",
+            name="fk_interview_questions_source_chunk_id_chunks",
+            ondelete="SET NULL",
+        ),
+        nullable=True,
+    )
+    #: 1-based position in the session's transcript; unique per session.
+    question_order: Mapped[int] = mapped_column(Integer, nullable=False)
+    question_text: Mapped[str] = mapped_column(Text, nullable=False)
+    #: The kind of question (behavioral, technical…); no CHECK by design.
+    question_type: Mapped[str] = mapped_column(String(50), nullable=False)
+    #: Difficulty label; NULL when the generator does not assign one.
+    difficulty: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    #: What the interviewer expected to hear; prose, not a grading key.
+    expected_answer: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=text("CURRENT_TIMESTAMP"),
+        nullable=False,
+    )
+
+    session: Mapped[InterviewSessionRecord] = relationship(
+        "InterviewSessionRecord",
+        back_populates="questions",
+    )
+    # Self-referential many-to-one: the question this one follows up on.
+    parent: Mapped[InterviewQuestionRecord | None] = relationship(
+        "InterviewQuestionRecord",
+        back_populates="follow_ups",
+        remote_side="InterviewQuestionRecord.id",
+        passive_deletes="all",
+    )
+    #: ``None`` when the question was not generated from a chunk, or once that
+    #: chunk has been deleted. One-way, like nothing else in this table: the
+    #: chunk side gains no reverse relationship, and the database owns the SET
+    #: NULL, so the ORM issues no per-row update.
+    source_chunk: Mapped[ChunkRecord | None] = relationship(
+        "ChunkRecord",
+        passive_deletes="all",
+    )
+    # Reverse side of ``parent``; no column, so no DDL. The database cascades, so
+    # the ORM issues no per-row delete for a removed parent.
+    follow_ups: Mapped[list[InterviewQuestionRecord]] = relationship(
+        "InterviewQuestionRecord",
+        back_populates="parent",
+        passive_deletes="all",
+    )
+    # Reverse side of ``InterviewResponseRecord.question``; no column, no DDL.
+    # Delete-orphan: an answer is the candidate's reply to this question, so a
+    # question that is gone cannot leave its answers behind (the FK cascades).
+    responses: Mapped[list[InterviewResponseRecord]] = relationship(
+        "InterviewResponseRecord",
+        back_populates="question",
+        cascade="all, delete-orphan",
+        # The composite key shares ``session_id`` with the direct session link;
+        # see ``InterviewSessionRecord.responses``.
+        overlaps="session,responses",
+    )
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return (
+            f"<InterviewQuestionRecord {self.id!s} session={self.session_id!s} "
+            f"order={self.question_order} type={self.question_type!r}>"
+        )
+
+
+class InterviewResponseRecord(Base):
+    """One answer a candidate gave to one interview question.
+
+    The candidate's own words — typed, transcribed, or both — plus a reference to
+    the audio clip they were spoken in. It is the input a report is written from;
+    nothing here duplicates the session's state or the question's text.
+
+    Design notes
+    ------------
+    * **One response per question per session.**
+      ``uq_interview_responses_session_id_question_id`` on
+      ``(session_id, question_id)`` makes "the answer to question 3" a single row
+      the database refuses to duplicate, exactly as ``quiz_attempt_answers``
+      makes one answer per question per attempt. An interview is a single pass —
+      unlike ``quiz_attempts``, a session is not retaken, so a second answer to
+      the same question in one session is a correction that replaces the first,
+      not a second attempt. Retakes are a new session.
+    * **That unique index is also the ``session_id`` index**, the rule
+      ``questions`` and ``interview_questions`` already follow: its leading column
+      is ``session_id``, so "every answer in this session" and the session-side
+      cascade are served without a duplicate B-tree.
+      ``ix_interview_responses_question_id`` covers the other direction ("the
+      answer to this question") and the question-side cascade check.
+    * **``session_id`` and ``question_id`` are both NOT NULL**, though ``question_id``
+      already implies a session. The column is kept because it is the honest scope
+      of the unique rule and the filter a transcript read uses. The writer cannot
+      be trusted to keep the pair consistent, so the database checks it: the
+      composite foreign key ``(question_id, session_id)`` references
+      ``interview_questions (id, session_id)``, which makes a response that names
+      a session its question does not belong to impossible to insert. The plain
+      single-column foreign key on ``question_id`` is gone — the composite one
+      already proves the question exists, and a second cascade path would only
+      give PostgreSQL two ways to delete the same row.
+    * **Both foreign keys are ``ON DELETE CASCADE``.** A response is content: the
+      candidate's reply to a question in a session. If either is deleted — and a
+      question only goes when its session does, or as a deliberate removal — the
+      response has no question to answer and no session to belong to. ``CASCADE``
+      also keeps the two paths consistent: with ``NO ACTION`` on the question, a
+      session delete would fail, because the question cascade would hit responses
+      the session cascade was still holding.
+    * **Three nullable content columns, one nullable file reference.**
+      ``response_text`` is what the candidate typed; ``transcript`` is what speech
+      to text produced for the recording; a run may have either, both (typed text
+      plus a transcript), or neither yet (audio recorded, not transcribed). No
+      CHECK forces one to be present: an empty answer is a real outcome a report
+      should show, and a NOT NULL would make it unrepresentable.
+    * **``audio_url`` is a reference, not the audio.** The column holds a URL or an
+      object-storage key; PostgreSQL is not a blob store, and a byte array here
+      would bloat every backup and row read for a file nothing queries. ``TEXT``
+      so a signed URL or a long key is never truncated.
+    * **``response_duration_seconds`` is nullable and checked non-negative.**
+      NULL means it was not measured (a typed answer has no duration); a negative
+      duration is impossible, so ``ck_interview_responses_duration_non_negative``
+      rejects it rather than letting it skew an average later.
+    * **``created_at``** records when the answer was stored, which is what orders a
+      transcript, matching ``interview_questions.created_at``. There is no
+      ``updated_at``: a correction replaces the row and gets a new timestamp, so
+      "when was this said" stays honest.
+    """
+
+    __tablename__ = INTERVIEW_RESPONSES_TABLE
+    __table_args__ = (
+        UniqueConstraint(
+            "session_id",
+            "question_id",
+            name="uq_interview_responses_session_id_question_id",
+        ),
+        CheckConstraint(
+            "response_duration_seconds IS NULL OR response_duration_seconds >= 0",
+            name="ck_interview_responses_duration_non_negative",
+        ),
+        # The pair, not just the question: a response cannot claim a session its
+        # question does not belong to. ``CASCADE`` keeps one delete path per row.
+        ForeignKeyConstraint(
+            ["question_id", "session_id"],
+            [
+                "interview_questions.id",
+                "interview_questions.session_id",
+            ],
+            name="fk_interview_responses_question_session",
+            ondelete="CASCADE",
+        ),
+        Index("ix_interview_responses_question_id", "question_id"),
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        primary_key=True,
+        server_default=text("gen_random_uuid()"),
+    )
+    session_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey(
+            "interview_sessions.id",
+            name="fk_interview_responses_session_id_interview_sessions",
+            ondelete="CASCADE",
+        ),
+        nullable=False,
+    )
+    #: ``(question_id, session_id)`` is the composite foreign key in
+    #: ``__table_args__``, so this column carries no ``ForeignKey`` of its own.
+    question_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    #: What the candidate typed; NULL when the answer arrived as audio only.
+    response_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    #: Speech-to-text output for ``audio_url``; NULL until transcription runs.
+    transcript: Mapped[str | None] = mapped_column(Text, nullable=True)
+    #: URL or storage key for the recording; the audio itself is not in Postgres.
+    audio_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    #: Length of the recording in whole seconds; NULL when not measured.
+    response_duration_seconds: Mapped[int | None] = mapped_column(
+        Integer, nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=text("CURRENT_TIMESTAMP"),
+        nullable=False,
+    )
+
+    session: Mapped[InterviewSessionRecord] = relationship(
+        "InterviewSessionRecord",
+        back_populates="responses",
+        # ``session_id`` is written from this side as well as through
+        # ``question``; the composite foreign key keeps the two in step.
+        overlaps="question,responses",
+    )
+    question: Mapped[InterviewQuestionRecord] = relationship(
+        "InterviewQuestionRecord",
+        back_populates="responses",
+        overlaps="session,responses",
+    )
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return (
+            f"<InterviewResponseRecord {self.id!s} session={self.session_id!s} "
+            f"question={self.question_id!s}>"
+        )
+
+
+class InterviewEvaluationRecord(Base):
+    """One scored evaluation of an interview session.
+
+    The numbers a candidate sees: an overall score with its three dimensions,
+    prose feedback, and the JSONB detail a model produced. It is the output side
+    of module 6 — ``interview_sessions`` holds the run, ``interview_questions``
+    and ``interview_responses`` what was asked and answered, and this is the
+    judgement passed on it.
+
+    Design notes
+    ------------
+    * **``session_id`` is NOT unique, deliberately.** An evaluation is a *run*, not
+      a property of the session: re-scoring after a prompt or model change is a
+      normal operation, and a unique key would either block it or force the old
+      result to be overwritten — destroying the comparison that makes a re-score
+      worth doing. Every run is kept as its own row with its own ``created_at``,
+      so "the current evaluation" is the newest row for the session and an
+      improvement is measurable. A future ``is_current`` flag, if the product
+      wants one, is a deliberate migration rather than a constraint that closes
+      the door now.
+    * **The index on ``session_id`` is what makes that read cheap.** "This
+      session's evaluations, newest first" is the only query this table serves,
+      and PostgreSQL does not index foreign keys. It is a plain index: nothing is
+      unique here.
+    * **Scores are ``NUMERIC(5,2)``, not float**, matching ``quiz_attempts.score``:
+      a mark is an exact decimal a person reads and can dispute, and binary
+      floating point cannot store 87.35 exactly. ``numeric(5,2)`` holds
+      0.00…999.99, and ``ck_interview_evaluations_*_score_range`` keeps each score
+      inside 0…100, so a 0-1 proportion, a percentage typed as 8700 or a negative
+      cannot be stored by mistake.
+    * **Every score is nullable.** An evaluation can judge communication before it
+      judges problem solving, and a partial run must be storable; ``NULL`` means
+      "not scored", which is not the same as 0 — a real score of zero. The CHECKs
+      are written ``IS NULL OR …`` so they only constrain values that exist.
+    * **``strengths`` / ``improvements`` / ``evaluation_breakdown`` are JSONB and
+      nullable.** The shape is the model's, not the schema's: strengths and
+      improvements are lists of short strings today, and the breakdown may carry
+      per-question or per-dimension detail that changes as the prompt does. JSONB
+      (not JSON) is what lets those be queried and indexed later without a
+      rewrite. They are kept apart from ``detailed_feedback``, which is the prose
+      a person reads — mixing prose into the breakdown would make it unqueryable.
+    * **``session_id`` is ``ON DELETE CASCADE``**, matching the rest of the
+      module: an evaluation has no meaning without the session it judges, and
+      leaving it behind would block deleting a session forever.
+    * **``created_at``** records when this run was scored, which is what orders
+      re-evaluations and decides which one is current. There is no ``updated_at``:
+      re-scoring writes a new row, so a result never silently changes under a
+      reader.
+    """
+
+    __tablename__ = INTERVIEW_EVALUATIONS_TABLE
+    __table_args__ = (
+        CheckConstraint(
+            "overall_score IS NULL OR (overall_score >= 0 AND overall_score <= 100)",
+            name="ck_interview_evaluations_overall_score_range",
+        ),
+        CheckConstraint(
+            "communication_score IS NULL"
+            " OR (communication_score >= 0 AND communication_score <= 100)",
+            name="ck_interview_evaluations_communication_score_range",
+        ),
+        CheckConstraint(
+            "technical_score IS NULL"
+            " OR (technical_score >= 0 AND technical_score <= 100)",
+            name="ck_interview_evaluations_technical_score_range",
+        ),
+        CheckConstraint(
+            "problem_solving_score IS NULL"
+            " OR (problem_solving_score >= 0 AND problem_solving_score <= 100)",
+            name="ck_interview_evaluations_problem_solving_score_range",
+        ),
+        Index("ix_interview_evaluations_session_id", "session_id"),
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        primary_key=True,
+        server_default=text("gen_random_uuid()"),
+    )
+    session_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey(
+            "interview_sessions.id",
+            name="fk_interview_evaluations_session_id_interview_sessions",
+            ondelete="CASCADE",
+        ),
+        nullable=False,
+    )
+    #: 0…100; NULL until this dimension has been scored.
+    overall_score: Mapped[Decimal | None] = mapped_column(
+        Numeric(5, 2), nullable=True
+    )
+    communication_score: Mapped[Decimal | None] = mapped_column(
+        Numeric(5, 2), nullable=True
+    )
+    technical_score: Mapped[Decimal | None] = mapped_column(
+        Numeric(5, 2), nullable=True
+    )
+    problem_solving_score: Mapped[Decimal | None] = mapped_column(
+        Numeric(5, 2), nullable=True
+    )
+    #: JSONB list of what the candidate did well; shape owned by the evaluator.
+    strengths: Mapped[list | dict | None] = mapped_column(JSONB, nullable=True)
+    #: JSONB list of what to work on.
+    improvements: Mapped[list | dict | None] = mapped_column(JSONB, nullable=True)
+    #: Prose feedback shown to the candidate.
+    detailed_feedback: Mapped[str | None] = mapped_column(Text, nullable=True)
+    #: Per-question / per-dimension detail; flexible by design.
+    evaluation_breakdown: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=text("CURRENT_TIMESTAMP"),
+        nullable=False,
+    )
+
+    session: Mapped[InterviewSessionRecord] = relationship(
+        "InterviewSessionRecord",
+        back_populates="evaluations",
+    )
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return (
+            f"<InterviewEvaluationRecord {self.id!s} "
+            f"session={self.session_id!s} overall={self.overall_score}>"
+        )
 
 
 # --------------------------------------------------------------------------- #

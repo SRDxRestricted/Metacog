@@ -43,6 +43,9 @@ uploads/
 models/
 huggingface/
 
+# Database dumps (a pg_dump backup never belongs in git)
+/Metacog
+
 # Logs
 *.log
 logs/
