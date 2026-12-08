@@ -59,11 +59,31 @@ ModeId = Literal["explanation", "quiz", "cards", "adaptation"]
 ASSISTANT_KEY_VARIABLES = ("ASSISTANT_API_KEY", "LLM_API_KEY", "GROQ_API_KEY")
 
 #: The model the four outputs are written with, unless ``ASSISTANT_MODEL`` says
-#: otherwise. The hub's ``LLM_MODEL`` stays whatever it is.
+#: otherwise. The hub's ``LLM_MODEL`` stays whatever it is. The smaller models
+#: answer faster, but this provider also caps a key's output tokens per minute
+#: per model, and the fast ones stop after about one mode a minute; this model
+#: has room for the whole page at once.
 DEFAULT_ASSISTANT_MODEL = "openai/gpt-oss-120b"
 
 #: Chunks handed to the model per output; each is one passage with its page.
 PASSAGE_COUNT = 6
+
+#: Candidates the cross-encoder ranks before the passages are chosen. The
+#: default is twenty per note and most of that work is discarded, so the
+#: assistant ranks fewer: measured at 1.2 s instead of 3.8 s for the same six
+#: passages. The scorer runs on the CPU, so this is the request's slowest step.
+RERANK_CANDIDATES = 8
+
+#: Output tokens per mode. Each was the smallest budget that finished its
+#: shape without truncating it. The model reasons before it writes, and that
+#: reasoning is counted here, so a budget that fits only the answer still cuts
+#: it off mid-object: the explanation is the one that needs the most.
+_BUDGETS: dict[str, int] = {
+    "explanation": 3200,
+    "quiz": 1700,
+    "cards": 1100,
+    "adaptation": 1200,
+}
 
 #: Chunks sampled for topic naming (spread by hash, not just the first pages).
 TOPIC_SAMPLE = 24
@@ -78,19 +98,20 @@ _SYSTEM = (
 
 _BRIEFS: dict[str, str] = {
     "explanation": (
-        "Write exactly three explanations of the topic: plain (about 90 words, "
-        "no jargon), standard (about 130 words, in course language) and deeper "
-        "(about 140 words, naming what the reading leaves open). Each stands "
-        "on its own."
+        "Write exactly three short explanations of the topic: plain (about 40 "
+        "words, no jargon), standard (about 60 words, in course language) and "
+        "deeper (about 70 words, naming what the reading leaves open). Each "
+        "stands on its own; no introduction and no summary."
     ),
     "quiz": (
         "Write exactly three multiple-choice questions on the topic, four "
-        "options each, one clearly correct. answerIndex is the zero-based index "
-        "of the correct option. note is one sentence explaining the answer."
+        "short options each, one clearly correct. answerIndex is the zero-based "
+        "index of the correct option. note is one short sentence explaining the "
+        "answer."
     ),
     "cards": (
         "Write exactly four flashcards. front is a prompt under twelve words; "
-        "back is a full-sentence answer that would satisfy a marker."
+        "back is one sentence that would satisfy a marker."
     ),
     "adaptation": (
         "Write exactly four rows describing how the study order adapts to the "
@@ -123,6 +144,13 @@ _SERVICE_LOCK = threading.Lock()
 
 _TOPIC_CACHE: dict[tuple[str, int, str], list[str]] = {}
 _TOPIC_LOCK = threading.Lock()
+
+#: Passages already ranked for a topic. The page asks for one mode at a time
+#: on the same topic, so without this every mode pays the reranker again. The
+#: key holds the newest upload time, so a changed note is never served from it.
+_HITS_CACHE: dict[tuple[str, str, str], list] = {}
+_HITS_LOCK = threading.Lock()
+_HITS_SIZE = 32
 
 
 class AssistantSource(BaseModel):
@@ -207,6 +235,25 @@ def _service() -> LLMService:
 def _notes(workspace: str) -> list:
     """The indexed notes of one workspace, or ``[]`` when it holds none."""
     return list_documents(workspace)
+
+
+def warm() -> None:
+    """Load both local models, so the first request does not wait for them.
+
+    The embedder and the cross-encoder are each cached at module level, and
+    loading them costs about thirty seconds of disk and memory the first time
+    a process touches them. Done here, on the server's own thread, the first
+    topic a student picks is answered in seconds. A failure is not fatal: the
+    next request loads the model itself.
+    """
+    try:
+        from src.embedding_service import get_default_service
+        from src.reranker import get_default_scorer
+
+        get_default_service().model
+        get_default_scorer().model
+    except Exception:  # noqa: BLE001 - warming must never stop the server
+        return
 
 
 def _label(document_id: str, fallback: str) -> str:
@@ -356,8 +403,22 @@ def generate(request: AssistantRequest) -> AssistantResult:
         )
 
     labels = {note.document: _label(note.document, note.label) for note in notes}
-    reranker = _ScopedReranker(CrossEncoderReranker(), list(labels))
-    hits = reranker.retrieve(topic, top_k=PASSAGE_COUNT)
+    stamp = str(max((note.uploaded for note in notes), default=None))
+    cache_key = (workspace, topic.lower(), stamp)
+
+    with _HITS_LOCK:
+        hits = _HITS_CACHE.get(cache_key)
+
+    if hits is None:
+        reranker = _ScopedReranker(CrossEncoderReranker(), list(labels))
+        hits = reranker.retrieve(
+            topic, top_k=PASSAGE_COUNT, candidate_k=RERANK_CANDIDATES
+        )
+        if hits:
+            with _HITS_LOCK:
+                if len(_HITS_CACHE) >= _HITS_SIZE:
+                    _HITS_CACHE.pop(next(iter(_HITS_CACHE)), None)
+                _HITS_CACHE[cache_key] = hits
 
     if not hits:
         raise KnowledgeError(
@@ -383,11 +444,8 @@ def generate(request: AssistantRequest) -> AssistantResult:
     )
 
     service = _service()
-    # Three depths is the longest of the four, and the model reasons before it
-    # writes; a short budget truncates the JSON mid-object.
-    budget = 6000 if request.mode == "explanation" else 2000
     payload = _json_object(
-        service.generate(_SYSTEM, brief, max_tokens=budget)
+        service.generate(_SYSTEM, brief, max_tokens=_BUDGETS[request.mode])
     )
 
     first = hits[0]

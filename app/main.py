@@ -22,6 +22,9 @@ and ``TRANSCRIBE_TIMEOUT``.
 from __future__ import annotations
 
 import os
+import threading
+
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -34,6 +37,7 @@ from .assistant import (
     AssistantTopics,
     generate as generate_assistant,
     topics_for,
+    warm as warm_assistant,
 )
 
 from .knowledge import (
@@ -159,7 +163,32 @@ def _origin_regex() -> str | None:
     return raw or None
 
 
-app = FastAPI(title="Metacog interview API", version="0.1.0", description=DESCRIPTION)
+def _warm_models() -> None:
+    """Load the local models in the background while the server answers.
+
+    The learning assistant embeds the topic and reranks candidates with two
+    models that each cost seconds to load on first use. Loading them here, as
+    the API starts, keeps that cost off the student's first request. It runs in
+    a thread so startup itself is not held up, and a failure is ignored: the
+    first real request then loads the model itself.
+    """
+    threading.Thread(
+        target=warm_assistant, name="metacog-warm-models", daemon=True
+    ).start()
+
+
+@asynccontextmanager
+async def _lifespan(_: FastAPI):
+    _warm_models()
+    yield
+
+
+app = FastAPI(
+    title="Metacog interview API",
+    version="0.1.0",
+    description=DESCRIPTION,
+    lifespan=_lifespan,
+)
 
 app.add_middleware(
     CORSMiddleware,
