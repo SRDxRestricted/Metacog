@@ -85,8 +85,9 @@ DEFAULT_TRANSCRIBE_MODEL = "whisper-large-v3-turbo"
 #: most a couple of minutes long, so this is generous, not a tight budget.
 DEFAULT_TRANSCRIBE_TIMEOUT = 120.0
 
-#: Environment variables holding the key, first non-blank one wins.
-API_KEY_VARIABLES = ("LLM_API_KEY", "GROQ_API_KEY")
+#: Environment variables holding the key, first non-blank one wins. The
+#: interview's own key comes before the shared stage-8 one.
+API_KEY_VARIABLES = ("INTERVIEW_API_KEY", "LLM_API_KEY", "GROQ_API_KEY")
 
 #: A gap this long between two words is a pause rather than a slow word; the
 #: same number the frontend used when the browser did the recognition.
@@ -368,9 +369,9 @@ def transcribe_answer(audio: bytes, *, content_type: str = "") -> Transcription:
 
     if not key:
         raise TranscriptionConfigError(
-            "no LLM API key: set LLM_API_KEY (or GROQ_API_KEY) in the "
-            "environment, or copy .env.example to .env and fill it in. "
-            "Nothing was sent."
+            "no LLM API key: set INTERVIEW_API_KEY (or LLM_API_KEY / "
+            "GROQ_API_KEY) in the environment, or copy .env.example to .env "
+            "and fill it in. Nothing was sent."
         )
 
     model = _env_str("TRANSCRIBE_MODEL") or DEFAULT_TRANSCRIBE_MODEL

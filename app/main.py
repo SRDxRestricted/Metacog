@@ -11,8 +11,9 @@ Run it from the repository root, with the shared environment already installed::
 
     .venv/Scripts/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 
-The key, the endpoint and the model are the ones stage 8 already reads
-(``LLM_API_KEY``, ``LLM_BASE_URL``, ``LLM_MODEL``). The interview module adds
+The key, the endpoint and the model default to the ones stage 8 already
+reads (``LLM_API_KEY``, ``LLM_BASE_URL``, ``LLM_MODEL``); ``INTERVIEW_API_KEY``
+gives the interview its own key when it should not share the RAG pipeline's. The interview module adds
 ``INTERVIEW_TEMPERATURE``, ``INTERVIEW_MAX_TOKENS``, ``EVALUATION_*``,
 ``FOLLOWUP_*`` and ``REPORT_*``, and for the recording ``TRANSCRIBE_MODEL``
 and ``TRANSCRIBE_TIMEOUT``.
@@ -166,7 +167,7 @@ def health() -> dict[str, object]:
     responses={
         422: {"description": "No résumé, role or subject was supplied"},
         502: {"description": "The provider failed or returned no usable question"},
-        503: {"description": "No LLM_API_KEY is configured"},
+        503: {"description": "No interview API key is configured"},
     },
 )
 def interview_questions(focus: InterviewFocus) -> InterviewQuestionsResponse:
@@ -235,7 +236,7 @@ async def interview_resume(request: Request, filename: str = "") -> ResumeReadin
     response_model=EvaluationReport,
     responses={
         502: {"description": "The provider failed or returned no usable reading"},
-        503: {"description": "No LLM_API_KEY is configured"},
+        503: {"description": "No interview API key is configured"},
     },
 )
 def interview_evaluate(request: AnswerEvaluationRequest) -> EvaluationReport:
@@ -258,7 +259,7 @@ def interview_evaluate(request: AnswerEvaluationRequest) -> EvaluationReport:
     response_model=FollowupResponse,
     responses={
         502: {"description": "The provider failed or quoted words not in the answer"},
-        503: {"description": "No LLM_API_KEY is configured"},
+        503: {"description": "No interview API key is configured"},
     },
 )
 def interview_followup(request: FollowupRequest) -> FollowupResponse:
@@ -289,7 +290,7 @@ def interview_followup(request: FollowupRequest) -> FollowupResponse:
     response_model=InterviewReport,
     responses={
         502: {"description": "The provider failed or left an answer unscored"},
-        503: {"description": "No LLM_API_KEY is configured"},
+        503: {"description": "No interview API key is configured"},
     },
 )
 def interview_report(request: InterviewReportRequest) -> InterviewReport:
@@ -319,7 +320,7 @@ def interview_report(request: InterviewReportRequest) -> InterviewReport:
         },
         422: {"description": "The recording was empty"},
         502: {"description": "The provider failed or returned no usable text"},
-        503: {"description": "No LLM_API_KEY is configured"},
+        503: {"description": "No interview API key is configured"},
     },
 )
 async def interview_transcribe(request: Request) -> Transcription:

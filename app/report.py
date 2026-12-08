@@ -47,7 +47,9 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from rag.src.llm_service import LLMService, get_default_service
+from rag.src.llm_service import LLMService
+
+from .llm import get_interview_service
 
 from .evaluation import SpeechStats, verdict_for
 
@@ -362,7 +364,7 @@ def generate_report(
         LLMResponseError: the reply was not a usable completion.
         ReportError: an answer was left unscored.
     """
-    llm = service or get_default_service()
+    llm = service or get_interview_service()
     system, user = build_prompts(request)
     raw = llm.generate(
         system,

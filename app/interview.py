@@ -54,8 +54,9 @@ from rag.src.llm_service import (
     LLMRequestError,
     LLMResponseError,
     LLMService,
-    get_default_service,
 )
+
+from .llm import get_interview_service
 
 from .resume import MAX_ITEMS, ResumeItem, Section
 
@@ -79,8 +80,9 @@ __all__ = [
     "is_configured",
 ]
 
-#: The environment variables holding the provider key, as stage 8 reads them.
-API_KEY_VARIABLES = ("LLM_API_KEY", "GROQ_API_KEY")
+#: The environment variables holding the provider key, the interview's own
+#: key first and the shared stage-8 key as the fallback.
+API_KEY_VARIABLES = ("INTERVIEW_API_KEY", "LLM_API_KEY", "GROQ_API_KEY")
 
 #: Questions per interview, and the bounds a caller may ask for.
 DEFAULT_QUESTION_COUNT = 6
@@ -358,7 +360,7 @@ def generate_questions(
         LLMResponseError: the reply was not a usable completion.
         QuestionGenerationError: the reply held no usable question.
     """
-    llm = service or get_default_service()
+    llm = service or get_interview_service()
     system, user = build_prompts(focus)
     raw = llm.generate(
         system,

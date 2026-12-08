@@ -53,7 +53,9 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from rag.src.llm_service import LLMService, get_default_service
+from rag.src.llm_service import LLMService
+
+from .llm import get_interview_service
 
 from .evaluation import MIN_EVIDENCE_CHARS, SpeechStats, evidence_occurs
 
@@ -389,7 +391,7 @@ def generate_followup(
         FollowupError: the reply was no follow-up, or quoted words the answer
             does not contain.
     """
-    llm = service or get_default_service()
+    llm = service or get_interview_service()
     system, user = build_prompts(request)
     raw = llm.generate(
         system,

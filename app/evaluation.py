@@ -42,7 +42,9 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from rag.src.llm_service import LLMService, get_default_service
+from rag.src.llm_service import LLMService
+
+from .llm import get_interview_service
 
 __all__ = [
     "AnswerEvaluationRequest",
@@ -348,7 +350,7 @@ def generate_evaluation(
         LLMResponseError: the reply was not a usable completion.
         EvaluationError: the reply held no score or no usable rubric.
     """
-    llm = service or get_default_service()
+    llm = service or get_interview_service()
     system, user = build_prompts(request)
     raw = llm.generate(
         system,
