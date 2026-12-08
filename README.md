@@ -101,6 +101,16 @@ format stay in one place. Run it from the repository root:
 .venv/Scripts/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
+`dev.sh` runs that command after bringing up the local database: it starts
+Docker Desktop if the engine is not answering, starts the `metacog-pg` Postgres
+container, waits for it to accept connections, then serves the API. Only the
+Knowledge Hub routes need that database; the interview routes and `/health` run
+without it.
+
+```bash
+./dev.sh
+```
+
 | Endpoint | Purpose |
 | --- | --- |
 | `GET /health` | `{"status":"ok","llm_configured":bool}` |
