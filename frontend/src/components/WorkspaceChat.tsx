@@ -1,5 +1,14 @@
-import type { Workspace } from "../lib/workspaces";
-import { askKnowledge, useChat, useWorkspaces, workspaceGreeting } from "../lib/workspaces";
+import { useEffect, useState } from "react";
+import type { Note, Workspace } from "../lib/workspaces";
+import {
+  askKnowledge,
+  deleteNote,
+  formatBytes,
+  listNotes,
+  useChat,
+  useWorkspaces,
+  workspaceGreeting,
+} from "../lib/workspaces";
 import { ChatPanel } from "./ChatPanel";
 import { Nav } from "./Nav";
 import { Reveal, Shell } from "./primitives";
@@ -7,16 +16,79 @@ import { Reveal, Shell } from "./primitives";
 type WorkspaceViewProps = {
   workspace: Workspace;
   others: Workspace[];
+  onNoteDeleted: (note: Note) => void;
 };
 
-function WorkspaceView({ workspace, others }: WorkspaceViewProps) {
+function WorkspaceView({ workspace, others, onNoteDeleted }: WorkspaceViewProps) {
   const chat = useChat(workspace.id, workspaceGreeting(workspace), (question) =>
     askKnowledge(question, workspace.id),
   );
+  const [notes, setNotes] = useState<Note[] | null>(null);
+  const [noteError, setNoteError] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState<string | null>(null);
+
+  useEffect(() => {
+    let live = true;
+
+    setNotes(null);
+    setNoteError(null);
+
+    listNotes(workspace.id)
+      .then((found) => {
+        if (live) {
+          setNotes(found);
+        }
+      })
+      .catch((error: unknown) => {
+        if (live) {
+          setNotes([]);
+          setNoteError(
+            error instanceof Error ? error.message : "The notes could not be read.",
+          );
+        }
+      });
+
+    return () => {
+      live = false;
+    };
+  }, [workspace.id]);
+
+  const remove = async (note: Note) => {
+    if (confirming !== note.document) {
+      setConfirming(note.document);
+      return;
+    }
+
+    setDeleting(note.document);
+    setNoteError(null);
+
+    try {
+      await deleteNote(note.document);
+      setNotes((current) => (current ?? []).filter((item) => item.document !== note.document));
+      onNoteDeleted(note);
+    } catch (error) {
+      setNoteError(
+        error instanceof Error ? error.message : "That note could not be deleted.",
+      );
+    } finally {
+      setDeleting(null);
+      setConfirming(null);
+    }
+  };
+
+  const totalBytes = (notes ?? []).reduce((total, note) => total + note.bytes, 0);
+
+  // Counted from the index once it has answered, so the numbers on this page
+  // are the notes that are actually stored, not what this browser remembers.
+  const documentCount = notes ? notes.length : workspace.documents;
+  const pageCount = notes
+    ? notes.reduce((total, note) => total + note.pages, 0)
+    : workspace.pages;
 
   const facts = [
-    { label: "Documents", value: String(workspace.documents) },
-    { label: "Pages kept", value: String(workspace.pages) },
+    { label: "Documents", value: String(documentCount) },
+    { label: "Pages kept", value: String(pageCount) },
     { label: "Last opened", value: workspace.opened },
     { label: "Scope", value: "This workspace only" },
   ];
@@ -81,8 +153,64 @@ function WorkspaceView({ workspace, others }: WorkspaceViewProps) {
               ))}
             </dl>
 
+            <div className="mt-8">
+              <div className="flex items-baseline justify-between gap-3">
+                <p className="font-mono text-[10px] uppercase tracking-[0.3em] text-sand">
+                  Notes
+                </p>
+                <p className="font-mono text-[9px] uppercase tracking-[0.2em] text-taupe">
+                  {notes === null ? "reading…" : `${notes.length} · ${formatBytes(totalBytes)}`}
+                </p>
+              </div>
+
+              {noteError ? (
+                <p className="mt-3 font-mono text-[10px] uppercase leading-relaxed tracking-[0.16em] text-cream/85">
+                  {noteError}
+                </p>
+              ) : null}
+
+              {notes === null ? (
+                <p className="mt-3 text-[13px] leading-relaxed text-taupe">Reading the index…</p>
+              ) : notes.length === 0 ? (
+                <p className="mt-3 text-[13px] leading-relaxed text-taupe">
+                  No notes are stored for this workspace yet.
+                </p>
+              ) : (
+                <ul className="mt-3 divide-y divide-sand/20 border-y border-sand/25">
+                  {notes.map((note) => (
+                    <li
+                      key={note.document}
+                      className="flex items-start justify-between gap-3 py-3"
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate text-[13px] leading-snug text-bone">
+                          {note.label}
+                        </p>
+                        <p className="mt-1 font-mono text-[9px] uppercase tracking-[0.18em] text-taupe">
+                          {note.pages} {note.pages === 1 ? "page" : "pages"} · {note.chunks}{" "}
+                          chunks · {formatBytes(note.bytes)}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void remove(note)}
+                        disabled={deleting === note.document}
+                        className="shrink-0 font-mono text-[9px] uppercase tracking-[0.2em] text-taupe transition-colors duration-300 hover:text-cream disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        {deleting === note.document
+                          ? "Deleting…"
+                          : confirming === note.document
+                            ? "Confirm"
+                            : "Delete"}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
             <p className="mt-6 border-l border-sand/50 pl-5 text-[13px] leading-relaxed text-taupe">
-              Every answer on this page is read from {workspace.documents} documents inside{" "}
+              Every answer on this page is read from {documentCount} documents inside{" "}
               {workspace.title}. Nothing outside this workspace is searched, and the hub chat is
               where the subjects are read together.
             </p>
@@ -126,7 +254,7 @@ function WorkspaceView({ workspace, others }: WorkspaceViewProps) {
               <ChatPanel
                 eyebrow="Metacog AI"
                 title={workspace.title}
-                scope={`Reading only ${workspace.code}, ${workspace.documents} documents inside this workspace.`}
+                scope={`Reading only ${workspace.code}, ${documentCount} documents inside this workspace.`}
                 messages={chat.messages}
                 pending={chat.pending}
                 suggestions={suggestions}
@@ -179,7 +307,7 @@ function WorkspaceNotFound() {
 }
 
 export function WorkspaceChat({ workspaceId }: { workspaceId: string }) {
-  const [workspaces] = useWorkspaces();
+  const [workspaces, setWorkspaces] = useWorkspaces();
   const workspace = workspaces.find((item) => item.id === workspaceId);
 
   if (!workspace) {
@@ -190,6 +318,19 @@ export function WorkspaceChat({ workspaceId }: { workspaceId: string }) {
     <WorkspaceView
       workspace={workspace}
       others={workspaces.filter((item) => item.id !== workspace.id).slice(0, 4)}
+      onNoteDeleted={(note) =>
+        setWorkspaces((current) =>
+          current.map((item) =>
+            item.id === workspace.id
+              ? {
+                  ...item,
+                  documents: Math.max(0, item.documents - 1),
+                  pages: Math.max(0, item.pages - note.pages),
+                }
+              : item,
+          ),
+        )
+      }
     />
   );
 }

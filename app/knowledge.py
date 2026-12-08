@@ -48,7 +48,7 @@ _RAG_ROOT = Path(__file__).resolve().parent.parent / "rag"
 if str(_RAG_ROOT) not in sys.path:
     sys.path.insert(0, str(_RAG_ROOT))
 
-from sqlalchemy import delete, select  # noqa: E402
+from sqlalchemy import delete, func, select  # noqa: E402
 
 from src.answer_generator import MissingCitationError, RAGAnswerGenerator  # noqa: E402
 from src.chunking import ChunkingConfig, chunk_document  # noqa: E402
@@ -79,6 +79,8 @@ from src.vector_store import VectorStore  # noqa: E402
 __all__ = [
     "MAX_NOTE_BYTES",
     "KnowledgeAnswer",
+    "KnowledgeDeleteResult",
+    "KnowledgeDocument",
     "KnowledgeError",
     "KnowledgeSource",
     "KnowledgeUploadResult",
@@ -88,7 +90,9 @@ __all__ = [
     "RerankModelError",
     "RerankTokenLimit",
     "answer_question",
+    "delete_note",
     "ingest_note",
+    "list_documents",
 ]
 
 #: The hub's upload limit, the same one the interview studio applies to a
@@ -198,6 +202,31 @@ class KnowledgeSource(BaseModel):
     cited: bool = Field(
         default=False, description="Whether the answer named this note and page."
     )
+
+
+class KnowledgeDocument(BaseModel):
+    """One note that is stored in the index."""
+
+    document: str = Field(..., description="Stored document id, ``hub/ws/note``.")
+    label: str = Field(..., description="Short name shown in a list.")
+    workspace: str | None = Field(
+        default=None, description="Workspace that note belongs to, when known."
+    )
+    pages: int = Field(..., ge=0, description="Highest page the note has.")
+    chunks: int = Field(..., ge=0, description="Chunks stored for the note.")
+    bytes: int = Field(
+        ..., ge=0, description="Bytes its text and vectors occupy in the table."
+    )
+    uploaded: str = Field(
+        default="", description="When the note was first written, ISO 8601."
+    )
+
+
+class KnowledgeDeleteResult(BaseModel):
+    """What one delete removed from the index."""
+
+    document: str = Field(..., description="The note that was removed.")
+    chunks: int = Field(..., ge=0, description="Chunks deleted with it.")
 
 
 class KnowledgeAnswer(BaseModel):
@@ -356,17 +385,96 @@ def _delete_document(document_id: str) -> int:
         return int(result.rowcount or 0)
 
 
+def list_documents(workspace: str | None = None) -> list[KnowledgeDocument]:
+    """Every note stored in one workspace, or in the whole hub.
+
+    Size is measured by PostgreSQL itself: ``pg_column_size`` of the chunk's
+    text plus its 384-float vector, summed over the note's chunks. That is the
+    space the note's own rows take, not a share of the shared indexes.
+    """
+    prefix = _prefix(workspace)
+
+    with session_factory(_engine())() as session:
+        rows = session.execute(
+            select(
+                ChunkRecord.document_id,
+                func.count().label("chunks"),
+                func.max(ChunkRecord.page_number).label("pages"),
+                func.sum(
+                    func.pg_column_size(ChunkRecord.chunk_text)
+                    + func.pg_column_size(ChunkRecord.embedding)
+                ).label("bytes"),
+                DocumentRecord.file_name,
+                DocumentRecord.created_at,
+            )
+            .outerjoin(
+                DocumentRecord,
+                DocumentRecord.rag_key == ChunkRecord.document_id,
+            )
+            .where(ChunkRecord.document_id.like(f"{prefix}%"))
+            .group_by(
+                ChunkRecord.document_id,
+                DocumentRecord.file_name,
+                DocumentRecord.created_at,
+            )
+            .order_by(ChunkRecord.document_id)
+        ).all()
+
+    return [
+        KnowledgeDocument(
+            document=row.document_id,
+            label=row.file_name or row.document_id.rsplit("/", 1)[-1],
+            workspace=_workspace_of(row.document_id),
+            pages=int(row.pages or 0),
+            chunks=int(row.chunks or 0),
+            bytes=int(row.bytes or 0),
+            uploaded=row.created_at.isoformat() if row.created_at else "",
+        )
+        for row in rows
+    ]
+
+
+def delete_note(document_id: str) -> KnowledgeDeleteResult:
+    """Remove one hub note: its chunks, then the document row they belonged to.
+
+    Only ids under ``hub/`` are deletable, so a note can never take an
+    unrelated corpus (the evaluation set) with it. Chunks go first because the
+    foreign key from ``chunks`` to ``documents`` is ``NO ACTION``.
+
+    Raises:
+        KnowledgeError: the id is blank or is not a hub note.
+    """
+    asked = document_id.strip()
+    if not asked.startswith(f"{_KEY_ROOT}/"):
+        raise KnowledgeError("That is not a Knowledge Hub note.")
+
+    with session_factory(_engine())() as session, session.begin():
+        chunks = int(
+            session.execute(
+                delete(ChunkRecord).where(ChunkRecord.document_id == asked)
+            ).rowcount
+            or 0
+        )
+        session.execute(
+            delete(DocumentRecord).where(DocumentRecord.rag_key == asked)
+        )
+
+    return KnowledgeDeleteResult(document=asked, chunks=chunks)
+
+
+def _prefix(workspace: str | None) -> str:
+    """The id prefix a workspace's notes share, or the whole hub's."""
+    key = _slug(workspace) if workspace is not None else ""
+    return f"{_KEY_ROOT}/{key}/" if key else f"{_KEY_ROOT}/"
+
+
 def _scopes(workspace: str | None) -> list[str]:
     """The stored document ids one question may read.
 
     Without a workspace this is every note in the hub; with one it is that
     workspace's notes only. Ordered so the result is stable between requests.
     """
-    prefix = (
-        f"{_KEY_ROOT}/{_slug(workspace)}/"
-        if workspace is not None and _slug(workspace)
-        else f"{_KEY_ROOT}/"
-    )
+    prefix = _prefix(workspace)
 
     with session_factory(_engine())() as session:
         rows = session.scalars(

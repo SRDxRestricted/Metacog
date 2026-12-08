@@ -30,6 +30,8 @@ from rag.src.llm_service import LLMConfigError, LLMRequestError, LLMResponseErro
 
 from .knowledge import (
     KnowledgeAnswer,
+    KnowledgeDeleteResult,
+    KnowledgeDocument,
     KnowledgeError,
     KnowledgeQuestion,
     KnowledgeUploadResult,
@@ -39,7 +41,9 @@ from .knowledge import (
     RerankModelError,
     RerankTokenLimit,
     answer_question,
+    delete_note,
     ingest_note,
+    list_documents,
 )
 
 from .evaluation import (
@@ -464,3 +468,47 @@ def knowledge_ask(request: KnowledgeQuestion) -> KnowledgeAnswer:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except Exception as exc:  # noqa: BLE001 - the pipeline's own failures
         raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.get(
+    "/knowledge/documents",
+    response_model=list[KnowledgeDocument],
+    responses={
+        503: {"description": "No DATABASE_URL, or the database refused"},
+    },
+)
+def knowledge_documents(workspace: str = "") -> list[KnowledgeDocument]:
+    """List the notes stored in one workspace, or in the whole hub.
+
+    Each note reports the pages it has, the chunks it was split into and the
+    bytes its text and vectors occupy, measured by PostgreSQL on the rows
+    themselves. That is what the workspace page shows before anything is
+    deleted, so a note is never removed without its size on screen.
+    """
+    try:
+        return list_documents(workspace or None)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post(
+    "/knowledge/documents/delete",
+    response_model=KnowledgeDeleteResult,
+    responses={
+        422: {"description": "The id is blank or is not a hub note"},
+        503: {"description": "No DATABASE_URL, or the database refused"},
+    },
+)
+def knowledge_delete(document: str = "") -> KnowledgeDeleteResult:
+    """Delete one note from the index: its chunks and its document row.
+
+    Only notes stored under ``hub/`` can be deleted, so the evaluation corpus
+    in the same table is never reachable from this route. The answer is how
+    many chunks went with the note, so the caller can say what was freed.
+    """
+    try:
+        return delete_note(document)
+    except KnowledgeError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc

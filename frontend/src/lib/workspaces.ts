@@ -196,6 +196,61 @@ export async function askKnowledge(
   };
 }
 
+/** One note stored in the index, as the API reports it. */
+export type Note = {
+  document: string;
+  label: string;
+  workspace: string | null;
+  pages: number;
+  chunks: number;
+  bytes: number;
+  uploaded: string;
+};
+
+/** A byte count as a short human string, e.g. `2.1 MB`. */
+export function formatBytes(bytes: number) {
+  if (bytes < 1024) {
+    return `${bytes} B`;
+  }
+
+  const kb = bytes / 1024;
+
+  if (kb < 1024) {
+    return `${kb < 10 ? kb.toFixed(1) : Math.round(kb)} KB`;
+  }
+
+  const mb = kb / 1024;
+
+  return `${mb < 10 ? mb.toFixed(1) : Math.round(mb)} MB`;
+}
+
+/** The notes one workspace holds, with the space each one occupies. */
+export async function listNotes(workspaceId: string): Promise<Note[]> {
+  const query = new URLSearchParams({ workspace: workspaceId });
+  const response = await fetch(`${API_URL}/knowledge/documents?${query.toString()}`);
+
+  if (!response.ok) {
+    throw new Error(await readError(response));
+  }
+
+  return (await response.json()) as Note[];
+}
+
+/** Remove one note from the index; resolves with how many chunks went with it. */
+export async function deleteNote(document: string) {
+  const query = new URLSearchParams({ document });
+  const response = await fetch(
+    `${API_URL}/knowledge/documents/delete?${query.toString()}`,
+    { method: "POST" },
+  );
+
+  if (!response.ok) {
+    throw new Error(await readError(response));
+  }
+
+  return (await response.json()) as { document: string; chunks: number };
+}
+
 /** One workspace with a note added to its index: one more document, its pages counted. */
 export function addNote(
   workspace: Workspace,
