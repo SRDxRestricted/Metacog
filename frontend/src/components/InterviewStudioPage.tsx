@@ -759,7 +759,6 @@ function LiveInterview({
   const [narrating, setNarrating] = useState(false);
   const listeningRef = useRef(false);
   const question = questions[index] ?? questions[0]!;
-  const last = index >= questions.length - 1;
   const voiceReady = speech.supported;
   const spoken = voiceOn && voiceReady;
   const [status, setStatus] = useState<ListenerStatus>("idle");
@@ -770,15 +769,11 @@ function LiveInterview({
   const [typing, setTyping] = useState(false);
   const [grading, setGrading] = useState(false);
   const [gradingFailed, setGradingFailed] = useState(false);
-  // The question whose answer is being read for a follow-up, so the loop can
-  // wait for that read instead of moving past it.
-  const [reading, setReading] = useState<string | null>(null);
-  // One follow-up per answer: kept above the question reset, so the same
-  // answer is never probed twice as the loop moves back and forth.
+  // One follow-up per answer, written only when the candidate asks for one.
   const [probed, setProbed] = useState<Record<string, true>>({});
-  // The answer text last read, per question: an unchanged answer is not read
-  // twice, but a re-recorded or re-typed one is read again.
-  const reviewed = useRef<Record<string, string>>({});
+  const [writingFollowup, setWritingFollowup] = useState(false);
+  const [followupFailed, setFollowupFailed] = useState(false);
+  const [followupNone, setFollowupNone] = useState(false);
   const [voiceName, setVoiceName] = useState(() => readVoiceName() ?? "");
   const [voiceList, setVoiceList] = useState<VoiceChoice[]>([]);
   const recorder = useRef<AnswerRecorder | null>(null);
@@ -788,7 +783,15 @@ function LiveInterview({
   const listening = capturing || status === "transcribing";
   const entry = answers[question.id] ?? null;
   const verdict = feedback[question.id] ?? null;
-  const answered = Object.keys(answers).length;
+  // A follow-up is asked on top of the loop rather than as one of its
+  // questions, so the count, the progress and the end all read the questions
+  // that were chosen. A follow-up is shown at its parent's number.
+  const originals = questions.filter((row) => !row.followup);
+  const position = questions
+    .slice(0, index + 1)
+    .filter((row) => !row.followup).length;
+  const answered = originals.filter((row) => answers[row.id]).length;
+  const last = position >= originals.length;
   const speaking = spoken ? narrating : typed.length < question.text.length;
 
   useEffect(() => {
@@ -928,6 +931,9 @@ function LiveInterview({
     setTyping(false);
     setGrading(false);
     setGradingFailed(false);
+    setWritingFollowup(false);
+    setFollowupFailed(false);
+    setFollowupNone(false);
 
     return () => {
       recorder.current?.dispose();
@@ -1066,90 +1072,68 @@ function LiveInterview({
   };
 
   /**
-   * Read every answer, and ask the follow-up it earns without being asked to.
+   * Ask for the follow-up an answer earns, when the candidate asks for one.
    *
-   * This is not an option the candidate can skip: an answer that is wrong,
-   * weak or hedged raises its follow-up the moment it is finished, and "Next
-   * question" waits for the read, so the probe always comes first. A sound
-   * answer earns nothing and the loop moves on as before. A typed answer
-   * settles for a moment first, so the read fires on the answer rather than on
-   * every keystroke.
+   * The read is an option like feedback: nothing is sent until the button is
+   * pressed, and an answer with nothing to probe says so instead of inserting
+   * a question. The follow-up it writes is not one of the interview's
+   * questions - it is placed after the answer it belongs to, the loop steps
+   * into it, and the chosen count does not move.
    */
-  useEffect(() => {
-    if (!entry || entry.stats.empty || question.followup || listening) {
+  const askFollowup = async () => {
+    if (!entry || entry.stats.empty || writingFollowup || probed[question.id]) {
       return;
     }
 
     const questionId = question.id;
-    const given = entry.text;
+    const given = entry;
 
-    if (probed[questionId] || reviewed.current[questionId] === given) {
+    setWritingFollowup(true);
+    setFollowupFailed(false);
+    setFollowupNone(false);
+    setNotice("");
+
+    const result = await requestFollowup({
+      question: question.text,
+      focus: question.focus,
+      answer: given.text,
+      stats: given.stats,
+      role: focus.role,
+      subject: focus.subject,
+      asked: questions.filter((row) => row.followup).map((row) => row.text),
+    });
+
+    setWritingFollowup(false);
+
+    if (result.status === "failed") {
+      setFollowupFailed(true);
+
+      if (!(await apiReachable())) {
+        setNotice(API_DOWN);
+      }
+
       return;
     }
 
-    const asked = questions
-      .filter((row) => row.followup)
-      .map((row) => row.text);
+    if (result.status === "none") {
+      setFollowupNone(true);
+      return;
+    }
 
-    setReading(questionId);
-
-    const id = window.setTimeout(
-      () => {
-        void (async () => {
-          reviewed.current[questionId] = given;
-          setNotice("");
-
-          const result = await requestFollowup({
-            question: question.text,
-            focus: question.focus,
-            answer: given,
-            stats: entry.stats,
-            role: focus.role,
-            subject: focus.subject,
-            asked,
-          });
-
-          setReading(null);
-
-          if (result.status === "failed") {
-            // Nothing was read, so the answer is left free to be read again.
-            delete reviewed.current[questionId];
-            setNotice(
-              (await apiReachable())
-                ? "The follow-up is unavailable right now. Your answer is still kept."
-                : API_DOWN,
-            );
-            return;
-          }
-
-          if (result.status === "none") {
-            setNotice("That answer holds. There is nothing to probe.");
-            return;
-          }
-
-          setProbed((current) => ({ ...current, [questionId]: true }));
-          onFollowup(
-            {
-              id: `follow-${questionId}-${Date.now().toString(36)}`,
-              focus: `Follow-up · ${result.followup.kind}`,
-              text: result.followup.text,
-              followup: true,
-            },
-            questionId,
-          );
-
-          // The follow-up is the next question, so the loop steps into it.
-          setIndex((value) => value + 1);
-        })();
+    setProbed((current) => ({ ...current, [questionId]: true }));
+    onFollowup(
+      {
+        id: `follow-${questionId}-${Date.now().toString(36)}`,
+        focus: `Follow-up · ${result.followup.kind}`,
+        text: result.followup.text,
+        followup: true,
       },
-      composing ? 1600 : 200,
+      questionId,
     );
 
-    return () => {
-      window.clearTimeout(id);
-      setReading(null);
-    };
-  }, [entry, question, listening, composing, probed, focus, questions, onFollowup]);
+    // The follow-up is asked next, so the loop steps into it.
+    setIndex((value) => value + 1);
+  };
 
   const captureLabel =
     status === "starting"
@@ -1164,6 +1148,10 @@ function LiveInterview({
 
   return (
     <div className="relative overflow-hidden border border-sand/30 bg-espresso/70">
+      <div className="fixed bottom-4 left-4 z-40">
+        <SelfView />
+      </div>
+
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-sand/20 px-5 py-3">
         <span className="flex flex-wrap items-center gap-3">
           <span className="flex items-center gap-2 font-mono text-[9px] uppercase tracking-[0.3em] text-cream">
@@ -1213,7 +1201,7 @@ function LiveInterview({
         </span>
 
         <span className="font-mono text-[9px] uppercase tracking-[0.24em] text-taupe">
-          {String(index + 1).padStart(2, "0")} / {String(questions.length).padStart(2, "0")} ·{" "}
+          {String(position).padStart(2, "0")} / {String(originals.length).padStart(2, "0")} ·{" "}
           {clock(elapsed)}
         </span>
       </div>
@@ -1442,13 +1430,26 @@ function LiveInterview({
             </button>
           ) : null}
 
-          {reading === question.id ? (
-            <p className="mt-3 flex items-center gap-2 font-mono text-[8px] uppercase tracking-[0.24em] text-sand">
-              <span
-                aria-hidden="true"
-                className="h-1.5 w-1.5 animate-pulse rounded-full bg-sand"
-              />
-              Reading your answer · a flawed one earns its follow-up
+          {entry && !listening && !question.followup && !probed[question.id] ? (
+            <button
+              type="button"
+              onClick={() => void askFollowup()}
+              disabled={writingFollowup || grading || entry.stats.empty}
+              className="mt-2 border border-sand/40 px-3 py-2 font-mono text-[8px] uppercase tracking-[0.22em] text-cream transition-colors duration-300 hover:border-cream/70 hover:bg-cream/10 disabled:cursor-not-allowed disabled:border-sand/20 disabled:text-slate"
+            >
+              {writingFollowup ? "Reading for a follow-up…" : "Ask a follow-up"}
+            </button>
+          ) : null}
+
+          {followupNone ? (
+            <p className="mt-2 text-[11.5px] leading-relaxed text-cream/85">
+              That answer holds. There is nothing to probe.
+            </p>
+          ) : null}
+
+          {followupFailed ? (
+            <p className="mt-2 text-[11.5px] leading-relaxed text-cream/85">
+              The follow-up is unavailable right now. Your answer is still kept.
             </p>
           ) : null}
 
@@ -1512,9 +1513,7 @@ function LiveInterview({
         </section>
       </div>
 
-      <div className="absolute inset-x-0 bottom-0 flex items-end justify-between gap-4 border-t border-sand/20 bg-ink/60 px-4 pb-4 pt-4 backdrop-blur-sm sm:px-6">
-        <SelfView />
-
+      <div className="absolute inset-x-0 bottom-0 flex items-end justify-end gap-4 border-t border-sand/20 bg-ink/60 px-4 pb-4 pt-4 backdrop-blur-sm sm:px-6">
         <div className="flex min-w-0 flex-col items-end gap-3">
           <div className="flex flex-wrap items-center justify-end gap-4">
             {last ? null : (
@@ -1523,15 +1522,9 @@ function LiveInterview({
                 onClick={() =>
                   setIndex((value) => Math.min(value + 1, questions.length - 1))
                 }
-                disabled={reading !== null}
-                title={
-                  reading !== null
-                    ? "Your answer is being read for a follow-up"
-                    : undefined
-                }
-                className="group inline-flex items-center gap-3 bg-cream px-4 py-3 font-mono text-[9px] uppercase tracking-[0.24em] text-ink transition-colors duration-300 hover:bg-linen disabled:cursor-not-allowed disabled:bg-sand/40 sm:px-5"
+                className="group inline-flex items-center gap-3 bg-cream px-4 py-3 font-mono text-[9px] uppercase tracking-[0.24em] text-ink transition-colors duration-300 hover:bg-linen sm:px-5"
               >
-                {reading !== null ? "Reading your answer…" : "Next question"}
+                Next question
                 <span
                   aria-hidden="true"
                   className="transition-transform duration-500 group-hover:translate-x-1"
@@ -1551,8 +1544,8 @@ function LiveInterview({
           </div>
 
           <p className="max-w-[42ch] text-right text-[11px] leading-relaxed text-taupe">
-            {answered} of {questions.length} answered and kept. The whole interview is read when
-            you end it.
+            {answered} of {originals.length} answered and kept. A follow-up is asked on top
+            of the loop, so the count stays as you set it.
           </p>
         </div>
       </div>
@@ -1830,7 +1823,7 @@ function SelfView() {
   }, [start]);
 
   return (
-    <div className="w-[168px] shrink-0 overflow-hidden border border-sand/40 bg-ink sm:w-[224px]">
+    <div className="w-[132px] shrink-0 overflow-hidden border border-sand/40 bg-ink sm:w-[184px]">
       <div className="relative aspect-[4/3] w-full bg-espresso">
         <video
           ref={video}
