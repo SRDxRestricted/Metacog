@@ -1,0 +1,466 @@
+"""The Knowledge Hub API: one upload stage and one answer stage.
+
+This module is the glue between :mod:`app.main` and the ``rag/`` pipeline. It
+does not re-implement any stage: a note is chunked by
+:mod:`src.chunking`, embedded by :mod:`src.embedding_service`, stored by
+:mod:`src.vector_store`, and a question is answered by
+:mod:`src.answer_generator` over :mod:`src.reranker`, which is the same path
+``rag/scripts`` runs locally.
+
+Design notes
+------------
+* **``rag/`` is put on ``sys.path`` first.** Every ``rag/src`` module imports
+  its siblings as ``src.<module>`` (that is how ``alembic`` and the scripts run
+  from inside ``rag/``), so ``from src.chunking import ...`` only resolves once
+  the ``rag`` directory itself is importable. Doing it here keeps ``app/main.py``
+  free of path juggling.
+* **A note is stored under ``hub/<workspace>/<note>``.** ``chunks.document_id``
+  is both the citation prefix and the retrieval scope, so one string carries
+  the workspace: a question can then be restricted to one workspace by
+  matching that prefix instead of inventing a second lookup table.
+* **Only ``chunks`` is written.** ``documents.uploaded_by`` and
+  ``workspaces.created_by`` are NOT NULL foreign keys to a real auth user
+  (``users.id`` mirrors a Supabase Auth id); there is no signed-in identity in
+  the hub yet, so writing those rows would mean inventing a user. The chunk
+  table has no foreign key — by design, for the evaluation corpus — and it is
+  the only table retrieval reads, so the pipeline works end to end without it.
+* **A re-upload replaces the note.** Its old chunks are deleted before the new
+  ones are inserted, so a shorter second version cannot leave stale text
+  behind that the retriever would still cite.
+* **Nothing is invented.** When the pipeline finds no chunk, no model is
+  called and the refusal sentence from :mod:`src.prompts` is returned.
+"""
+
+from __future__ import annotations
+
+import sys
+import tempfile
+import threading
+import uuid
+from pathlib import Path
+from typing import Sequence
+
+from pydantic import BaseModel, Field
+
+#: The ``rag`` directory, which is the import root its modules expect.
+_RAG_ROOT = Path(__file__).resolve().parent.parent / "rag"
+if str(_RAG_ROOT) not in sys.path:
+    sys.path.insert(0, str(_RAG_ROOT))
+
+from sqlalchemy import delete, select  # noqa: E402
+
+from src.answer_generator import MissingCitationError, RAGAnswerGenerator  # noqa: E402
+from src.chunking import ChunkingConfig, chunk_document  # noqa: E402
+from src.database import ChunkRecord, create_db_engine, session_factory  # noqa: E402
+from src.embedding_service import embed_chunks  # noqa: E402
+from src.pdf_extractor import (  # noqa: E402
+    PageText,
+    PdfDocument,
+    PdfExtractionError,
+    extract_pdf,
+)
+from src.prompts import INSUFFICIENT_CONTEXT_ANSWER  # noqa: E402
+from src.reranker import (  # noqa: E402
+    CrossEncoderReranker,
+    RerankModelError,
+    RerankTokenLimit,
+)
+from src.retriever import DEFAULT_TOP_K, RetrievedChunk  # noqa: E402
+from src.vector_store import VectorStore  # noqa: E402
+
+__all__ = [
+    "MAX_NOTE_BYTES",
+    "KnowledgeAnswer",
+    "KnowledgeError",
+    "KnowledgeSource",
+    "KnowledgeUploadResult",
+    "MissingCitationError",
+    "NoteTooLarge",
+    "NoteUnreadable",
+    "RerankModelError",
+    "RerankTokenLimit",
+    "answer_question",
+    "ingest_note",
+]
+
+#: The hub's upload limit, the same one the interview studio applies to a
+#: résumé. A bigger note is refused rather than silently truncated.
+MAX_NOTE_BYTES = 10 * 1024 * 1024
+
+#: Prefix every uploaded note is stored under; ``hub/<workspace>/<note>``.
+_KEY_ROOT = "hub"
+
+#: Namespace for the deterministic ids this module derives from a browser key.
+_ID_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_DNS, "metacog.knowledge")
+
+#: How many notes one question may read across. Each extra note is one more
+#: retrieval pass, so the list is bounded instead of unbounded.
+MAX_SCOPES = 12
+
+_ENGINE_LOCK = threading.Lock()
+_ENGINE = None
+
+
+# --------------------------------------------------------------------------- #
+# Errors
+# --------------------------------------------------------------------------- #
+class KnowledgeError(Exception):
+    """A hub request the caller can fix by changing what it sends."""
+
+
+class NoteTooLarge(KnowledgeError):
+    """The note is bigger than :data:`MAX_NOTE_BYTES`."""
+
+
+class NoteUnreadable(KnowledgeError):
+    """The note holds no readable text (an empty file, or a scanned PDF)."""
+
+
+# --------------------------------------------------------------------------- #
+# Response models
+# --------------------------------------------------------------------------- #
+class KnowledgeUploadResult(BaseModel):
+    """What one upload added to the index."""
+
+    workspace: str = Field(..., description="Workspace key the note was filed under.")
+    document: str = Field(..., description="Stored document id, ``hub/ws/note``.")
+    source: str = Field(..., description="The note's own name, for display.")
+    chunks: int = Field(..., ge=0, description="Chunks written to the index.")
+    pages: int = Field(..., ge=0, description="Pages the note actually has.")
+    words: int = Field(..., ge=0, description="Words across those pages.")
+    replaced: int = Field(
+        ..., ge=0, description="Chunks of an earlier version removed first."
+    )
+
+
+class KnowledgeQuestion(BaseModel):
+    """One question for the hub."""
+
+    question: str = Field(..., min_length=1, description="What to answer.")
+    workspace: str | None = Field(
+        default=None,
+        description=(
+            "Restrict the answer to one workspace. Omitted, every indexed note "
+            "is searched."
+        ),
+    )
+
+
+class KnowledgeSource(BaseModel):
+    """One note a citation points at."""
+
+    label: str = Field(..., description="Short name shown in the citation.")
+    page: int = Field(..., ge=1, description="1-based page that was cited.")
+    document: str = Field(..., description="Stored document id.")
+    workspace: str | None = Field(
+        default=None, description="Workspace that note belongs to, when known."
+    )
+    cited: bool = Field(
+        default=False, description="Whether the answer named this note and page."
+    )
+
+
+class KnowledgeAnswer(BaseModel):
+    """A grounded answer and the notes it was written from."""
+
+    answer: str = Field(..., description="The answer, or the refusal sentence.")
+    answered_from_context: bool = Field(
+        ..., description="False when nothing indexed answers the question."
+    )
+    sources: list[KnowledgeSource] = Field(
+        default_factory=list, description="Notes supplied to the model, best first."
+    )
+    model: str = Field(default="", description="The model that wrote the answer.")
+
+
+# --------------------------------------------------------------------------- #
+# Keys and engine
+# --------------------------------------------------------------------------- #
+def _slug(value: str) -> str:
+    """A citation-safe fragment of ``value``.
+
+    ``chunks.document_id`` is both a citation prefix and a ``LIKE`` prefix, so
+    it may not contain ``%`` or ``_`` (which would widen the match) and must
+    survive being quoted into the prompt.
+    """
+    cleaned = [char.lower() if char.isalnum() else "-" for char in value.strip()]
+    return "-".join("".join(cleaned).split("-")).strip("-")[:60]
+
+
+def _document_id(workspace: str, note: str) -> str:
+    """The stored id and citation prefix of one note."""
+    return f"{_KEY_ROOT}/{workspace}/{note}"
+
+
+def _workspace_of(document_id: str) -> str | None:
+    """The workspace encoded in a stored document id, if it is one of ours."""
+    parts = document_id.split("/")
+    return parts[1] if len(parts) >= 3 and parts[0] == _KEY_ROOT else None
+
+
+def _engine():
+    """The shared engine, built on first use from ``DATABASE_URL``."""
+    global _ENGINE
+    if _ENGINE is None:
+        with _ENGINE_LOCK:
+            if _ENGINE is None:
+                _ENGINE = create_db_engine()
+    return _ENGINE
+
+
+def _delete_document(document_id: str) -> int:
+    """Remove every chunk of ``document_id``; return how many were removed."""
+    with session_factory(_engine())() as session, session.begin():
+        result = session.execute(
+            delete(ChunkRecord).where(ChunkRecord.document_id == document_id)
+        )
+        return int(result.rowcount or 0)
+
+
+def _scopes(workspace: str | None) -> list[str]:
+    """The stored document ids one question may read.
+
+    Without a workspace this is every note in the hub; with one it is that
+    workspace's notes only. Ordered so the result is stable between requests.
+    """
+    prefix = (
+        f"{_KEY_ROOT}/{_slug(workspace)}/"
+        if workspace is not None and _slug(workspace)
+        else f"{_KEY_ROOT}/"
+    )
+
+    with session_factory(_engine())() as session:
+        rows = session.scalars(
+            select(ChunkRecord.document_id)
+            .where(ChunkRecord.document_id.like(f"{prefix}%"))
+            .distinct()
+            .order_by(ChunkRecord.document_id)
+            .limit(MAX_SCOPES)
+        )
+        return list(rows)
+
+
+# --------------------------------------------------------------------------- #
+# Reading a note
+# --------------------------------------------------------------------------- #
+def _is_pdf(filename: str, body: bytes) -> bool:
+    """Whether the upload is a PDF, by its bytes first and its name second."""
+    return body[:5] == b"%PDF-" or filename.lower().endswith(".pdf")
+
+
+def _read_note(body: bytes, filename: str, kind: str) -> PdfDocument:
+    """Turn the upload into the page-aware document the chunker wants.
+
+    A PDF is extracted from a temporary file by :func:`src.pdf_extractor.extract_pdf`,
+    so its page numbers are the file's own. Pasted text (or a ``.txt``/``.md``
+    note) becomes pages split on form feeds, which is one page when it has none.
+    """
+    if kind == "text" or not _is_pdf(filename, body):
+        text = body.decode("utf-8", errors="replace")
+        pages = [
+            PageText(page_number=number, text=part.strip())
+            for number, part in enumerate(text.split("\f"), start=1)
+        ]
+        return PdfDocument(path=filename or "note.txt", pages=pages)
+
+    with tempfile.TemporaryDirectory() as scratch:
+        path = Path(scratch) / (Path(filename).name or "note.pdf")
+        path.write_bytes(body)
+        try:
+            return extract_pdf(path)
+        except PdfExtractionError as exc:
+            raise NoteUnreadable(str(exc)) from exc
+
+
+# --------------------------------------------------------------------------- #
+# Stage 1: upload
+# --------------------------------------------------------------------------- #
+def ingest_note(
+    *,
+    body: bytes,
+    filename: str,
+    workspace: str,
+    kind: str = "",
+) -> KnowledgeUploadResult:
+    """Chunk, embed and store one note under its workspace.
+
+    Args:
+        body: the file's bytes, or the pasted text encoded as UTF-8.
+        filename: the note's own name, used for its stored id and display.
+        workspace: the browser's workspace key, e.g. ``eng-205-a1b2``.
+        kind: ``"text"`` for pasted text; otherwise the bytes are sniffed.
+
+    Returns:
+        How much was indexed, and how much of an earlier version was replaced.
+
+    Raises:
+        NoteTooLarge: the note is over :data:`MAX_NOTE_BYTES`.
+        NoteUnreadable: the note holds no readable text.
+        KnowledgeError: the workspace or note name is blank.
+        RuntimeError: ``DATABASE_URL`` is not set.
+    """
+    key = _slug(workspace)
+    if not key:
+        raise KnowledgeError("A note has to be filed under a workspace.")
+
+    if len(body) > MAX_NOTE_BYTES:
+        raise NoteTooLarge(
+            f"That note is larger than {MAX_NOTE_BYTES // (1024 * 1024)} MB. "
+            "Upload it in smaller parts."
+        )
+    if not body.strip():
+        raise KnowledgeError("That note is empty.")
+
+    # Resolved before anything is read or embedded, so a host without a
+    # database says so instead of downloading the model first.
+    engine = _engine()
+
+    source = filename.strip() or "pasted note"
+    note = _slug(Path(source).stem) or "note"
+    document_id = _document_id(key, note)
+
+    document = _read_note(body, source, kind)
+    if not any(page.text.strip() for page in document.pages):
+        raise NoteUnreadable(
+            "No text could be read from that note. A scanned PDF is pages of "
+            "images — export a text PDF, or paste the words in."
+        )
+
+    chunks = chunk_document(document, ChunkingConfig(), document_id=document_id)
+    if not chunks:
+        raise NoteUnreadable(
+            "That note has text but no chunks could be built from it."
+        )
+
+    embedded = embed_chunks(chunks)
+    replaced = _delete_document(document_id)
+    written = VectorStore(engine).insert_chunks(embedded)
+
+    return KnowledgeUploadResult(
+        workspace=key,
+        document=document_id,
+        source=source,
+        chunks=written,
+        pages=document.page_count,
+        words=sum(len(page.text.split()) for page in document.pages),
+        replaced=replaced,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Stage 2: answer
+# --------------------------------------------------------------------------- #
+class _ScopedReranker:
+    """A reranker that searches every note in scope, not just one.
+
+    :class:`~src.answer_generator.RAGAnswerGenerator` asks its reranker for
+    hits scoped to a single ``document_id``. The hub needs a workspace (or the
+    whole hub), which is several notes, so this stands in for the reranker and
+    keeps the generator, its prompt and its citation checks unchanged: it
+    retrieves per note, merges the candidates by ``chunk_id``, and hands them
+    to the real cross-encoder.
+    """
+
+    def __init__(
+        self, reranker: CrossEncoderReranker, document_ids: Sequence[str]
+    ) -> None:
+        self._reranker = reranker
+        self._document_ids = tuple(document_ids)
+
+    def retrieve(
+        self,
+        query: str,
+        *,
+        top_k: int | None = None,
+        document_id: str | None = None,
+        candidate_k: int | None = None,
+    ) -> list:
+        """The best hits across every note in scope."""
+        if len(self._document_ids) == 1:
+            return self._reranker.retrieve(
+                query,
+                top_k=top_k,
+                document_id=self._document_ids[0],
+                candidate_k=candidate_k,
+            )
+
+        # One pass per note: the retriever takes one document id, and a handful
+        # of notes is cheaper to merge than to re-index under one id.
+        limit = candidate_k or DEFAULT_TOP_K * 4
+        merged: dict[str, RetrievedChunk] = {}
+        for scope in self._document_ids:
+            for hit in self._reranker.hybrid.retrieve(
+                query, top_k=limit, document_id=scope
+            ):
+                best = merged.get(hit.chunk_id)
+                if best is None or hit.similarity > best.similarity:
+                    merged[hit.chunk_id] = hit
+
+        candidates = sorted(merged.values(), key=lambda hit: -hit.similarity)
+        return self._reranker.rerank(query, candidates, top_k=top_k)
+
+
+def _display(answer: str, document_id: str) -> str:
+    """Strip the storage prefix so a citation reads as the note's own name."""
+    workspace = _workspace_of(document_id)
+    if workspace is None:
+        return answer
+    return answer.replace(f"{_KEY_ROOT}/{workspace}/", "")
+
+
+def answer_question(
+    *, question: str, workspace: str | None = None
+) -> KnowledgeAnswer:
+    """Answer one question from the notes that are indexed.
+
+    Args:
+        question: what to answer.
+        workspace: restrict the search to one workspace; ``None`` reads across
+            every indexed note.
+
+    Returns:
+        The answer with the notes it cited. With nothing indexed (or nothing
+        matched) the refusal sentence comes back and no model is called.
+
+    Raises:
+        KnowledgeError: the question is blank.
+        RuntimeError: ``DATABASE_URL`` is not set.
+        MissingCitationError: the model answered without citing a source.
+        LLMRequestError, LLMResponseError: the provider failed.
+        RerankModelError, RerankTokenLimit: the cross-encoder failed.
+    """
+    asked = question.strip()
+    if not asked:
+        raise KnowledgeError("Ask a question first.")
+
+    scopes = _scopes(workspace)
+    if not scopes:
+        return KnowledgeAnswer(
+            answer=INSUFFICIENT_CONTEXT_ANSWER,
+            answered_from_context=False,
+        )
+
+    generator = RAGAnswerGenerator(reranker=_ScopedReranker(CrossEncoderReranker(), scopes))
+    result = generator.answer(asked)
+
+    sources = [
+        KnowledgeSource(
+            label=source.document_id.rsplit("/", 1)[-1],
+            page=source.page_number,
+            document=source.document_id,
+            workspace=_workspace_of(source.document_id),
+            cited=source.cited,
+        )
+        for source in result.sources
+    ]
+
+    answer = result.answer
+    for source in sources:
+        answer = _display(answer, source.document)
+
+    return KnowledgeAnswer(
+        answer=answer,
+        answered_from_context=result.answered_from_context,
+        sources=sources,
+        model=result.model_name,
+    )

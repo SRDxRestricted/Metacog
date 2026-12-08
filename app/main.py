@@ -27,6 +27,20 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from rag.src.llm_service import LLMConfigError, LLMRequestError, LLMResponseError
 
+from .knowledge import (
+    KnowledgeAnswer,
+    KnowledgeError,
+    KnowledgeQuestion,
+    KnowledgeUploadResult,
+    MissingCitationError,
+    NoteTooLarge,
+    NoteUnreadable,
+    RerankModelError,
+    RerankTokenLimit,
+    answer_question,
+    ingest_note,
+)
+
 from .evaluation import (
     AnswerEvaluationRequest,
     EvaluationError,
@@ -346,4 +360,106 @@ async def interview_transcribe(request: Request) -> Transcription:
     except TranscriptionConfigError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except TranscriptionError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+#: Said by both knowledge routes when this host has no embedding stack. The
+#: pipeline is imported lazily by ``rag/src``, so the API still starts and the
+#: interview routes keep working; only these two need ``torch``.
+_NO_EMBEDDINGS = (
+    "The embedding stack is not installed on this API (sentence-transformers "
+    "and torch). Install rag/requirements.txt, or answer through a host that "
+    "can run it."
+)
+
+
+@app.post(
+    "/knowledge/upload",
+    response_model=KnowledgeUploadResult,
+    responses={
+        413: {"description": "The note is larger than 10 MB"},
+        422: {"description": "The note is empty or holds no readable text"},
+        503: {"description": "No DATABASE_URL, or the embedding stack is missing"},
+    },
+)
+async def knowledge_upload(
+    request: Request,
+    filename: str = "",
+    workspace: str = "",
+    kind: str = "",
+) -> KnowledgeUploadResult:
+    """Chunk, embed and store one note in the workspace's index.
+
+    The body is the note itself: the file exactly as uploaded, or pasted text
+    encoded as UTF-8. Its name arrives in ``?filename=``, the browser's
+    workspace key in ``?workspace=`` and, for pasted text, ``?kind=text``.
+
+    A PDF is read page by page on the server, so every chunk carries the page
+    it came from and a later citation can name it. Re-uploading the same note
+    replaces it instead of leaving two versions in the index.
+
+    A 422 means the note had no readable text (a scanned PDF is pages of
+    images), 413 that it is too large, and 503 that this host cannot embed.
+    """
+    body = await request.body()
+
+    try:
+        return ingest_note(
+            body=body, filename=filename, workspace=workspace, kind=kind
+        )
+    except NoteTooLarge as exc:
+        raise HTTPException(status_code=413, detail=str(exc)) from exc
+    except (NoteUnreadable, KnowledgeError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except ModuleNotFoundError as exc:
+        raise HTTPException(status_code=503, detail=_NO_EMBEDDINGS) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post(
+    "/knowledge/ask",
+    response_model=KnowledgeAnswer,
+    responses={
+        422: {"description": "The question was blank"},
+        502: {"description": "The provider failed, or the answer cited nothing"},
+        503: {"description": "No DATABASE_URL, no LLM_API_KEY, or no embeddings"},
+    },
+)
+def knowledge_ask(request: KnowledgeQuestion) -> KnowledgeAnswer:
+    """Answer one question from the notes that have been uploaded.
+
+    ``workspace`` restricts the search to one workspace; without it every
+    indexed note is read, which is what the hub chat does. Only chunks that
+    were actually indexed can be cited: when nothing matches, the refusal
+    sentence comes back with ``answered_from_context`` false and no model is
+    called, so an answer is never invented to fill the page.
+
+    A 503 means this host is missing its database, its provider key or its
+    embedding stack; a 502 means the model failed or answered without citing
+    one of the sources it was given.
+    """
+    try:
+        return answer_question(
+            question=request.question, workspace=request.workspace
+        )
+    except KnowledgeError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except LLMConfigError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ModuleNotFoundError as exc:
+        raise HTTPException(status_code=503, detail=_NO_EMBEDDINGS) from exc
+    except (LLMRequestError, LLMResponseError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except (
+        MissingCitationError,
+        RerankModelError,
+        RerankTokenLimit,
+    ) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        # Anything left is configuration: no DATABASE_URL, no pgvector, a
+        # database that will not accept the connection.
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001 - the pipeline's own failures
         raise HTTPException(status_code=502, detail=str(exc)) from exc

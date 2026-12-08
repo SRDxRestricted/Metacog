@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
+import { API_URL } from "./api";
 
 export type Workspace = {
   id: string;
@@ -21,71 +22,8 @@ export type ChatMessage = {
   sources?: Source[];
 };
 
-const WORKSPACES_KEY = "metacog.workspaces.v1";
-const CHATS_KEY = "metacog.chats.v1";
-
-const SEED_WORKSPACES: Workspace[] = [
-  {
-    id: "historiography-of-empire",
-    title: "Historiography of Empire",
-    code: "HIST 214",
-    summary: "How four schools read the same imperial archive, and where their accounts part.",
-    documents: 12,
-    pages: 486,
-    opened: "2 days ago",
-    source: "imperial-archive.pdf",
-  },
-  {
-    id: "constitutional-law",
-    title: "Constitutional Law",
-    code: "LAW 302",
-    summary: "Case law on executive power, from the early cases to the modern deference doctrine.",
-    documents: 9,
-    pages: 631,
-    opened: "Yesterday",
-    source: "executive-power-cases.pdf",
-  },
-  {
-    id: "cognitive-neuroscience",
-    title: "Cognitive Neuroscience",
-    code: "NEURO 118",
-    summary: "Encoding, consolidation and retrieval, read from the primary literature.",
-    documents: 15,
-    pages: 712,
-    opened: "4 hours ago",
-    source: "memory-systems.pdf",
-  },
-  {
-    id: "statistics-for-decisions",
-    title: "Statistics for Decisions",
-    code: "STAT 240",
-    summary: "Inference under uncertainty: what a confidence interval does and does not say.",
-    documents: 7,
-    pages: 318,
-    opened: "Last week",
-    source: "inference-notes.pdf",
-  },
-  {
-    id: "modernist-literature",
-    title: "Modernist Literature",
-    code: "ENG 205",
-    summary: "The interior monologue from James through Woolf, with its critics alongside.",
-    documents: 11,
-    pages: 404,
-    opened: "3 weeks ago",
-    source: "interior-monologue.pdf",
-  },
-];
-
-function digest(value: string) {
-  let hash = 0;
-
-  for (let index = 0; index < value.length; index += 1) {
-    hash = (hash * 31 + value.charCodeAt(index)) % 9973;
-  }
-
-  return hash;
-}
+const WORKSPACES_KEY = "metacog.workspaces.v2";
+const CHATS_KEY = "metacog.chats.v2";
 
 function uniqueId() {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
@@ -122,7 +60,7 @@ function useStoredState<T>(key: string, initial: T): [T, Dispatch<SetStateAction
 }
 
 export function useWorkspaces() {
-  return useStoredState<Workspace[]>(WORKSPACES_KEY, SEED_WORKSPACES);
+  return useStoredState<Workspace[]>(WORKSPACES_KEY, []);
 }
 
 export function createWorkspace(input: { title: string; code: string; summary: string }): Workspace {
@@ -138,24 +76,8 @@ export function createWorkspace(input: { title: string; code: string; summary: s
   };
 }
 
-/** Plain-text notes: read straight from the file. */
-const NOTE_TEXT_FILE = /\.(txt|md|markdown)$/i;
-
-/** PDF notes: the page text is extracted here, in the browser. */
-const NOTE_PDF_FILE = /\.pdf$/i;
-
-/** The reading the hub accepts, the same limit the interview studio uses. */
-const NOTE_MAX_BYTES = 10 * 1024 * 1024;
-
-/** Words per page used when the file does not say how many pages it has. */
+/** Words per page used when the note does not say how many pages it has. */
 const WORDS_PER_PAGE = 500;
-
-export type NoteDraft = {
-  source: string;
-  text: string;
-  /** The PDF's own page count, when it has one; otherwise the words decide. */
-  pages?: number;
-};
 
 /** How many words a note holds, counted the same way the estimate is. */
 export function countWords(text: string) {
@@ -168,92 +90,107 @@ export function estimatePages(words: number) {
 }
 
 /**
- * The text of every page of a PDF, via PDF.js.
- *
- * PDF.js is imported only when a PDF is actually chosen, so the reader is a
- * separate chunk the hub does not pay for until it is used. A scanned PDF has
- * no text to extract, which is reported rather than counted as a note.
+ * The message to show when the knowledge API answered with something that is
+ * not an answer: FastAPI puts a readable sentence in `detail`, and a proxy or a
+ * sleeping host may answer with none at all.
  */
-async function readPdfNote(file: File): Promise<NoteDraft> {
-  let pdfjs: typeof import("pdfjs-dist");
-
+async function readError(response: Response) {
   try {
-    pdfjs = await import("pdfjs-dist");
-    const worker = await import("pdfjs-dist/build/pdf.worker.min.mjs?url");
+    const body = (await response.json()) as { detail?: unknown };
 
-    pdfjs.GlobalWorkerOptions.workerSrc = worker.default;
-  } catch {
-    throw new Error(
-      "The PDF reader could not be loaded. Reload the page and try again, or paste the text.",
-    );
-  }
-
-  const data = new Uint8Array(await file.arrayBuffer());
-  const task = pdfjs.getDocument({ data });
-  let reading: Awaited<typeof task.promise>;
-
-  try {
-    reading = await task.promise;
-  } catch (error) {
-    await task.destroy().catch(() => undefined);
-    const name = (error as { name?: string } | null)?.name;
-
-    throw new Error(
-      name === "PasswordException"
-        ? "That PDF is password protected. Remove the password and upload it again."
-        : "That PDF could not be opened. Export it again, or paste the text.",
-    );
-  }
-
-  try {
-    const pages: string[] = [];
-
-    for (let index = 1; index <= reading.numPages; index += 1) {
-      const page = await reading.getPage(index);
-      const content = await page.getTextContent();
-      const text = content.items
-        .map((item) => ("str" in item ? item.str : " "))
-        .join(" ")
-        .replace(/\s+/g, " ")
-        .trim();
-
-      pages.push(text);
+    if (typeof body.detail === "string" && body.detail.trim()) {
+      return body.detail;
     }
-
-    return {
-      source: file.name,
-      text: pages.filter(Boolean).join("\n\n"),
-      pages: reading.numPages,
-    };
-  } finally {
-    // The loading task owns the worker: destroying it releases the PDF too.
-    await task.destroy().catch(() => undefined);
+  } catch {
+    // Not JSON: the status is all we have.
   }
+
+  return `The knowledge API answered ${response.status}. It may not be running.`;
+}
+
+export type UploadResult = {
+  workspace: string;
+  document: string;
+  source: string;
+  chunks: number;
+  pages: number;
+  words: number;
+  replaced: number;
+};
+
+/**
+ * Send one note to the API, which reads, chunks and embeds it.
+ *
+ * A file is uploaded as its own bytes so the server can read a PDF page by
+ * page; pasted text is sent as UTF-8 with `kind=text`. Nothing is extracted in
+ * the browser: the index the chat answers from is the server's, so the text
+ * that is searched is the text that was stored.
+ */
+export async function uploadNote(input: {
+  workspaceId: string;
+  file?: File | null;
+  text?: string;
+}): Promise<UploadResult> {
+  const { workspaceId, file } = input;
+  const text = input.text ?? "";
+
+  if (!file && !text.trim()) {
+    throw new Error("Paste the note or choose a file first.");
+  }
+
+  const query = new URLSearchParams({
+    filename: file ? file.name : "pasted note.txt",
+    workspace: workspaceId,
+    kind: file ? "file" : "text",
+  });
+
+  const response = await fetch(`${API_URL}/knowledge/upload?${query.toString()}`, {
+    method: "POST",
+    headers: { "content-type": file?.type || "text/plain; charset=utf-8" },
+    body: file ?? new Blob([text], { type: "text/plain; charset=utf-8" }),
+  });
+
+  if (!response.ok) {
+    throw new Error(await readError(response));
+  }
+
+  return (await response.json()) as UploadResult;
 }
 
 /**
- * A pasted or uploaded note as text.
+ * Ask the hub a question, optionally inside one workspace.
  *
- * `.txt`, `.md` and `.pdf` are read here. A PDF's page text is extracted by
- * PDF.js, so the note is always what the file actually says — and its page
- * count is the file's own rather than an estimate from the word count.
+ * The answer comes from the notes that were uploaded and indexed; the sources
+ * are the ones the API actually cited, so the page numbers are the note's own.
+ * A non-2xx response becomes an error the caller shows, never a made-up answer.
  */
-export async function readNote(file: File): Promise<NoteDraft> {
-  if (file.size > NOTE_MAX_BYTES) {
-    throw new Error(
-      `That note is larger than ${NOTE_MAX_BYTES / (1024 * 1024)} MB. Upload it in smaller parts.`,
-    );
+export async function askKnowledge(
+  question: string,
+  workspaceId?: string,
+): Promise<{ text: string; sources: Source[] }> {
+  const response = await fetch(`${API_URL}/knowledge/ask`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ question, workspace: workspaceId ?? null }),
+  });
+
+  if (!response.ok) {
+    throw new Error(await readError(response));
   }
 
-  if (NOTE_PDF_FILE.test(file.name) || file.type === "application/pdf") {
-    return readPdfNote(file);
-  }
+  const answer = (await response.json()) as {
+    answer: string;
+    answered_from_context: boolean;
+    sources?: { label: string; page: number }[];
+  };
 
-  if (!NOTE_TEXT_FILE.test(file.name)) {
-    throw new Error("Only .txt, .md and .pdf notes can be read here. Paste the text instead.");
-  }
-
-  return { source: file.name, text: await file.text() };
+  return {
+    text: answer.answer,
+    sources: (answer.sources ?? []).map((source) => ({
+      label: source.label,
+      page: source.page,
+    })),
+  };
 }
 
 /** One workspace with a note added to its index: one more document, its pages counted. */
@@ -306,111 +243,65 @@ export function workspaceGreeting(workspace: Workspace): ChatMessage {
   };
 }
 
-export function workspaceReply(
-  workspace: Workspace,
-  question: string,
-): { text: string; sources: Source[] } {
-  if (workspace.documents === 0) {
-    return {
-      text: `I cannot answer from ${workspace.title} yet because nothing has been uploaded to it. Once a document is in, this chat will read only that workspace.`,
-      sources: [],
-    };
-  }
-
-  const page = 14 + (digest(question) % 180);
-
-  return {
-    text: `The passage that answers this is page ${page} of ${workspace.source}. It states the point directly, and the paragraph after it gives the qualification most summaries leave out. Nothing outside ${workspace.title} was searched.`,
-    sources: [{ label: `${workspace.code} · ${workspace.source}`, page }],
-  };
-}
-
-export function hubReply(
-  workspaces: Workspace[],
-  question: string,
-): { text: string; sources: Source[] } {
-  const readable = workspaces.filter((workspace) => workspace.documents > 0);
-
-  if (readable.length === 0) {
-    return {
-      text: "There is nothing indexed yet. Add a subject and upload a document, and I will start reading across all of your workspaces.",
-      sources: [],
-    };
-  }
-
-  const seed = digest(question);
-  const first = readable[seed % readable.length]!;
-
-  if (readable.length === 1) {
-    return workspaceReply(first, question);
-  }
-
-  const second = readable[(seed + 1) % readable.length]!;
-  const firstPage = 14 + (seed % 180);
-  const secondPage = 14 + ((seed * 7 + 31) % 180);
-
-  return {
-    text: `${readable.length} workspaces were searched for this. ${first.title} answers it first, on page ${firstPage} of ${first.source}. ${second.title} is worth reading immediately after, because it reaches the opposite conclusion on page ${secondPage} of ${second.source}. Passages that only mention the question were dropped.`,
-    sources: [
-      { label: `${first.code} · ${first.source}`, page: firstPage },
-      { label: `${second.code} · ${second.source}`, page: secondPage },
-    ],
-  };
-}
-
+/**
+ * One chat, answered by the knowledge API.
+ *
+ * `reply` is the API call: it resolves with the answer and the sources it
+ * cited, or rejects with a message to show. A rejection becomes an assistant
+ * message carrying the reason, so a backend that is down, out of embeddings or
+ * missing its provider key reads as exactly that instead of as an answer.
+ */
 export function useChat(
   scopeKey: string,
   greeting: ChatMessage,
-  reply: (question: string) => { text: string; sources: Source[] },
+  reply: (question: string) => Promise<{ text: string; sources: Source[] }>,
 ) {
   const [store, setStore] = useStoredState<Record<string, ChatMessage[]>>(CHATS_KEY, {});
   const [pending, setPending] = useState(false);
-  const timer = useRef<number | null>(null);
   const replyRef = useRef(reply);
   replyRef.current = reply;
 
-  useEffect(
-    () => () => {
-      if (timer.current !== null) {
-        window.clearTimeout(timer.current);
-      }
-    },
-    [],
-  );
-
   const messages = [greeting, ...(store[scopeKey] ?? [])];
 
-  const send = (raw: string) => {
+  const append = (message: ChatMessage) => {
+    setStore((previous) => ({
+      ...previous,
+      [scopeKey]: [...(previous[scopeKey] ?? []), message],
+    }));
+  };
+
+  const send = async (raw: string) => {
     const text = raw.trim();
 
     if (!text || pending) {
       return;
     }
 
-    const question: ChatMessage = { id: uniqueId(), role: "user", text };
-
-    setStore((previous) => ({
-      ...previous,
-      [scopeKey]: [...(previous[scopeKey] ?? []), question],
-    }));
+    append({ id: uniqueId(), role: "user", text });
     setPending(true);
 
-    timer.current = window.setTimeout(() => {
-      const answer = replyRef.current(text);
-      const response: ChatMessage = {
+    try {
+      const answer = await replyRef.current(text);
+
+      append({
         id: uniqueId(),
         role: "ai",
         text: answer.text,
         sources: answer.sources,
-      };
-
-      setStore((previous) => ({
-        ...previous,
-        [scopeKey]: [...(previous[scopeKey] ?? []), response],
-      }));
+      });
+    } catch (error) {
+      append({
+        id: uniqueId(),
+        role: "ai",
+        text:
+          error instanceof Error
+            ? error.message
+            : "The knowledge API could not be reached, so nothing was answered.",
+        sources: [],
+      });
+    } finally {
       setPending(false);
-      timer.current = null;
-    }, 950);
+    }
   };
 
   return { messages, pending, send };

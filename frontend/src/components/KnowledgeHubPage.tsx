@@ -2,12 +2,12 @@ import { useId, useState } from "react";
 import type { ChangeEvent, FormEvent } from "react";
 import {
   addNote,
+  askKnowledge,
   countWords,
   createWorkspace,
   estimatePages,
   hubGreeting,
-  hubReply,
-  readNote,
+  uploadNote,
   useChat,
   useWorkspaces,
 } from "../lib/workspaces";
@@ -25,8 +25,8 @@ export function KnowledgeHubPage() {
   const [noteTarget, setNoteTarget] = useState("");
   const [noteSource, setNoteSource] = useState("");
   const [noteText, setNoteText] = useState("");
-  const [noteFilePages, setNoteFilePages] = useState<number | null>(null);
-  const [noteReading, setNoteReading] = useState(false);
+  const [noteFile, setNoteFile] = useState<File | null>(null);
+  const [noteSaving, setNoteSaving] = useState(false);
   const [noteError, setNoteError] = useState<string | null>(null);
   const [noteSaved, setNoteSaved] = useState<{
     id: string;
@@ -38,9 +38,7 @@ export function KnowledgeHubPage() {
 
   const documents = workspaces.reduce((total, workspace) => total + workspace.documents, 0);
   const pages = workspaces.reduce((total, workspace) => total + workspace.pages, 0);
-  const chat = useChat("hub", hubGreeting(workspaces), (question) =>
-    hubReply(workspaces, question),
-  );
+  const chat = useChat("hub", hubGreeting(workspaces), (question) => askKnowledge(question));
 
   const lead = workspaces[0];
   const suggestions = [
@@ -50,7 +48,7 @@ export function KnowledgeHubPage() {
   ];
 
   const noteWords = countWords(noteText);
-  const notePages = noteFilePages ?? estimatePages(noteWords);
+  const notePages = estimatePages(noteWords);
 
   const openForm = () => {
     setUploading(false);
@@ -75,12 +73,12 @@ export function KnowledgeHubPage() {
     setUploading(false);
     setNoteSource("");
     setNoteText("");
-    setNoteFilePages(null);
-    setNoteReading(false);
+    setNoteFile(null);
+    setNoteSaving(false);
     setNoteError(null);
   };
 
-  const onNoteFile = async (event: ChangeEvent<HTMLInputElement>) => {
+  const onNoteFile = (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     event.target.value = "";
 
@@ -89,53 +87,53 @@ export function KnowledgeHubPage() {
     }
 
     setNoteError(null);
-    setNoteReading(true);
-
-    try {
-      const draft = await readNote(file);
-
-      if (!draft.text.trim()) {
-        setNoteSource("");
-        setNoteText("");
-        setNoteFilePages(null);
-        setNoteError(
-          "No text could be read from that file — a scanned PDF is pages of images. Export a text PDF, or paste the notes in.",
-        );
-        return;
-      }
-
-      setNoteSource(draft.source);
-      setNoteText(draft.text);
-      setNoteFilePages(draft.pages ?? null);
-    } catch (error) {
-      setNoteError(error instanceof Error ? error.message : "That note could not be read.");
-    } finally {
-      setNoteReading(false);
-    }
+    setNoteFile(file);
+    setNoteSource(file.name);
   };
 
-  const submitNote = (event: FormEvent<HTMLFormElement>) => {
+  const submitNote = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
 
     const target = workspaces.find((workspace) => workspace.id === noteTarget);
     const text = noteText.trim();
 
-    if (!target || !text) {
+    if (!target || (!text && !noteFile) || noteSaving) {
       return;
     }
 
-    const source = noteSource.trim() || "pasted note";
-    const pages = noteFilePages ?? estimatePages(countWords(text));
+    setNoteError(null);
+    setNoteSaving(true);
 
-    setWorkspaces((current) =>
-      current.map((workspace) =>
-        workspace.id === target.id
-          ? addNote(workspace, { source, words: countWords(text), pages })
-          : workspace,
-      ),
-    );
-    setNoteSaved({ id: target.id, source, title: target.title, pages });
-    closeUpload();
+    try {
+      const saved = await uploadNote({ workspaceId: target.id, file: noteFile, text });
+
+      setWorkspaces((current) =>
+        current.map((workspace) =>
+          workspace.id === target.id
+            ? addNote(workspace, {
+                source: saved.source,
+                words: saved.words,
+                pages: saved.pages,
+              })
+            : workspace,
+        ),
+      );
+      setNoteSaved({
+        id: target.id,
+        source: saved.source,
+        title: target.title,
+        pages: saved.pages,
+      });
+      closeUpload();
+    } catch (error) {
+      setNoteError(
+        error instanceof Error
+          ? error.message
+          : "That note could not be added. The knowledge API may not be running.",
+      );
+    } finally {
+      setNoteSaving(false);
+    }
   };
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
@@ -260,8 +258,8 @@ export function KnowledgeHubPage() {
 
                 <p className="mt-3 max-w-[58ch] text-[13px] leading-relaxed text-taupe">
                   Notes go into one subject and are counted with its documents. A .txt, .md or
-                  .pdf file is read here — a PDF's pages are counted as the file has them — or
-                  paste the text in below.
+                  .pdf file is read and indexed by the API — a PDF's pages are counted as the
+                  file has them — or paste the text in below.
                 </p>
 
                 <label className="mt-4 flex flex-col gap-2">
@@ -296,9 +294,7 @@ export function KnowledgeHubPage() {
                     className="sr-only"
                   />
                   <span className="min-w-0 truncate font-mono text-[9px] uppercase tracking-[0.2em] text-taupe">
-                    {noteReading
-                      ? "reading…"
-                      : noteSource || "no file chosen — paste below"}
+                    {noteSource || "no file chosen — paste below"}
                   </span>
                 </div>
 
@@ -311,7 +307,7 @@ export function KnowledgeHubPage() {
                     onChange={(event) => {
                       setNoteText(event.target.value);
                       setNoteSource("");
-                      setNoteFilePages(null);
+                      setNoteFile(null);
                     }}
                     rows={6}
                     placeholder="Paste the notes you want this subject to answer from…"
@@ -328,18 +324,21 @@ export function KnowledgeHubPage() {
                 <div className="mt-5 flex flex-wrap items-center gap-x-6 gap-y-3">
                   <button
                     type="submit"
-                    disabled={!noteText.trim() || !noteTarget || noteReading}
+                    disabled={(!noteText.trim() && !noteFile) || !noteTarget || noteSaving}
                     className="bg-cream px-5 py-3 font-mono text-[10px] uppercase tracking-[0.26em] text-ink transition-colors duration-300 hover:bg-linen disabled:cursor-not-allowed disabled:bg-cream/40"
                   >
                     Add to subject
                   </button>
 
                   <span className="font-mono text-[9px] uppercase tracking-[0.22em] text-taupe">
-                    {noteReading ? "reading the file…" : <>
-                      {noteWords} {noteWords === 1 ? "word" : "words"} ·{" "}
-                      {noteFilePages === null ? "about " : ""}
-                      {notePages} {notePages === 1 ? "page" : "pages"}
-                    </>}
+                    {noteSaving ? (
+                      "indexing the note…"
+                    ) : (
+                      <>
+                        {noteWords} {noteWords === 1 ? "word" : "words"} · about {notePages}{" "}
+                        {notePages === 1 ? "page" : "pages"}
+                      </>
+                    )}
                   </span>
 
                   <button
@@ -418,6 +417,28 @@ export function KnowledgeHubPage() {
                   </button>
                 </div>
               </form>
+            ) : null}
+
+            {workspaces.length === 0 ? (
+              <div className="mt-5 border border-dashed border-sand/40 bg-espresso/40 p-6">
+                <p className="font-mono text-[10px] uppercase tracking-[0.28em] text-sand">
+                  Nothing uploaded yet
+                </p>
+
+                <p className="mt-3 max-w-[58ch] text-[13px] leading-relaxed text-taupe">
+                  The hub is empty. No notes have been uploaded, so there is nothing to list and
+                  nothing for the chat to read — nothing here is filled in for you. Add a subject
+                  first, then upload your notes to it: a .txt, .md or .pdf file, or text you paste.
+                </p>
+
+                <button
+                  type="button"
+                  onClick={openForm}
+                  className="mt-5 bg-cream px-5 py-3 font-mono text-[10px] uppercase tracking-[0.26em] text-ink transition-colors duration-300 hover:bg-linen"
+                >
+                  Add your first subject
+                </button>
+              </div>
             ) : null}
 
             <ul className="mt-5 space-y-3">
