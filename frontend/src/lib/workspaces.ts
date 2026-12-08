@@ -65,6 +65,20 @@ export function useWorkspaces() {
   return useStoredState<Workspace[]>(WORKSPACES_KEY, []);
 }
 
+/**
+ * Write the workspace list now, rather than on the next effect.
+ *
+ * Navigating away in the same tick unmounts the page before ``useStoredState``
+ * has flushed, which would leave a just-deleted workspace in storage.
+ */
+export function saveWorkspaces(workspaces: Workspace[]) {
+  try {
+    window.localStorage.setItem(WORKSPACES_KEY, JSON.stringify(workspaces));
+  } catch {
+    // Storage can be unavailable (private mode, quota); the page still works.
+  }
+}
+
 export function createWorkspace(input: { title: string; code: string; summary: string }): Workspace {
   return {
     id: `${slugify(input.title)}-${Math.random().toString(36).slice(2, 6)}`,
@@ -249,6 +263,26 @@ export async function deleteNote(document: string) {
   }
 
   return (await response.json()) as { document: string; chunks: number };
+}
+
+/** Remove a whole workspace from the index: its notes, their chunks and the row. */
+export async function deleteWorkspace(workspaceId: string) {
+  const query = new URLSearchParams({ workspace: workspaceId });
+  const response = await fetch(
+    `${API_URL}/knowledge/workspaces/delete?${query.toString()}`,
+    { method: "POST" },
+  );
+
+  if (!response.ok) {
+    throw new Error(await readError(response));
+  }
+
+  return (await response.json()) as {
+    workspace: string;
+    documents: number;
+    chunks: number;
+    bytes: number;
+  };
 }
 
 /** One workspace with a note added to its index: one more document, its pages counted. */

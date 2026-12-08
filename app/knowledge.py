@@ -68,6 +68,8 @@ from src.pdf_extractor import (  # noqa: E402
     extract_pdf,
 )
 from src.llm_service import LLMService  # noqa: E402
+
+from .llm import with_fallback  # noqa: E402
 from src.reranker import (  # noqa: E402
     CrossEncoderReranker,
     RerankModelError,
@@ -82,6 +84,7 @@ __all__ = [
     "KnowledgeDeleteResult",
     "KnowledgeDocument",
     "KnowledgeError",
+    "KnowledgeWorkspaceDeleteResult",
     "KnowledgeSource",
     "KnowledgeUploadResult",
     "MissingCitationError",
@@ -91,6 +94,7 @@ __all__ = [
     "RerankTokenLimit",
     "answer_question",
     "delete_note",
+    "delete_workspace",
     "ingest_note",
     "list_documents",
 ]
@@ -124,9 +128,17 @@ MIN_RERANK_SCORE = -6.0
 #: Instructions for an answer written when the notes hold nothing relevant.
 #: The notes are not quoted, so no citation may be written either: a citation
 #: would point at a page this answer never used.
-_GENERAL_SYSTEM = """You answer the user's question from your own general knowledge.
+_GENERAL_SYSTEM = """You are Metacog AI, the assistant built into the Metacog study site.
 
 Rules:
+0. If you are asked who or what you are, answer as Metacog AI, this site's own
+   assistant, and say what the site does: it runs mock interviews from a
+   re'sume' (planned questions, a recorded answer turned into text, scored
+   feedback, one follow-up, and a final report), it answers questions from the
+   notes the user uploads to the Knowledge Hub and cites the document and page,
+   and it has a learning assistant that explains concepts and builds study
+   material. Never name the model, the provider or the company behind you, and
+   never claim to be a different assistant.
 1. Answer helpfully and concretely, in your own words.
 2. Never write a citation, a source label or a page number. No document is
    being quoted for this answer.
@@ -140,6 +152,24 @@ Rules:
 #: A citation the model wrote anyway; removed from a general answer so nothing
 #: in it can claim to quote a source that was never read.
 _CITATION = re.compile(r"\s*\[\s*Source:[^\]]*\]")
+
+#: A question about the assistant itself rather than about the notes. It is
+#: answered from the identity rules instead of the corpus: an answer about
+#: Metacog cites no document, so the grounded path would reject it for making a
+#: claim without a citation.
+_ABOUT_ITSELF = re.compile(
+    r"\b("
+    r"who\s+(are|r)\s+(you|u)"
+    r"|what\s+(are|r)\s+(you|u)"
+    r"|your\s+(name|purpose)"
+    r"|introduce\s+yourself"
+    r"|what\s+can\s+you\s+do"
+    r"|what\s+do\s+you\s+do"
+    r"|how\s+can\s+you\s+help"
+    r"|what\s+are\s+your\s+(capabilit|feature|function)"
+    r")\b",
+    re.IGNORECASE,
+)
 
 _ENGINE_LOCK = threading.Lock()
 _ENGINE = None
@@ -227,6 +257,15 @@ class KnowledgeDeleteResult(BaseModel):
 
     document: str = Field(..., description="The note that was removed.")
     chunks: int = Field(..., ge=0, description="Chunks deleted with it.")
+
+
+class KnowledgeWorkspaceDeleteResult(BaseModel):
+    """What deleting a whole workspace removed from the index."""
+
+    workspace: str = Field(..., description="The workspace key that was emptied.")
+    documents: int = Field(..., ge=0, description="Notes deleted with it.")
+    chunks: int = Field(..., ge=0, description="Chunks deleted with those notes.")
+    bytes: int = Field(..., ge=0, description="Bytes their rows occupied.")
 
 
 class KnowledgeAnswer(BaseModel):
@@ -462,6 +501,57 @@ def delete_note(document_id: str) -> KnowledgeDeleteResult:
     return KnowledgeDeleteResult(document=asked, chunks=chunks)
 
 
+def delete_workspace(workspace: str) -> KnowledgeWorkspaceDeleteResult:
+    """Delete every note stored in one workspace, and the workspace row itself.
+
+    Notes are matched by the id prefix they were written under, so the whole
+    workspace goes in one transaction: its chunks, then the ``documents`` rows
+    that pointed at them, then the ``workspaces`` row the hub created for it.
+    Other workspaces, and any chunk stored outside ``hub/``, are untouched.
+
+    Raises:
+        KnowledgeError: the workspace key is blank.
+    """
+    key = _slug(workspace)
+    if not key:
+        raise KnowledgeError("A workspace is needed.")
+
+    prefix = _prefix(workspace)
+    name = f"Knowledge hub ({key})"
+
+    with session_factory(_engine())() as session, session.begin():
+        freed = int(
+            session.execute(
+                select(
+                    func.coalesce(
+                        func.sum(
+                            func.pg_column_size(ChunkRecord.chunk_text)
+                            + func.pg_column_size(ChunkRecord.embedding)
+                        ),
+                        0,
+                    )
+                ).where(ChunkRecord.document_id.like(f"{prefix}%"))
+            ).scalar_one()
+        )
+        chunks = int(
+            session.execute(
+                delete(ChunkRecord).where(ChunkRecord.document_id.like(f"{prefix}%"))
+            ).rowcount
+            or 0
+        )
+        documents = int(
+            session.execute(
+                delete(DocumentRecord).where(DocumentRecord.rag_key.like(f"{prefix}%"))
+            ).rowcount
+            or 0
+        )
+        session.execute(delete(WorkspaceRecord).where(WorkspaceRecord.name == name))
+
+    return KnowledgeWorkspaceDeleteResult(
+        workspace=key, documents=documents, chunks=chunks, bytes=freed
+    )
+
+
 def _prefix(workspace: str | None) -> str:
     """The id prefix a workspace's notes share, or the whole hub's."""
     key = _slug(workspace) if workspace is not None else ""
@@ -694,7 +784,7 @@ def _general_answer(question: str) -> KnowledgeAnswer:
         LLMConfigError: no provider key is configured.
         LLMRequestError, LLMResponseError: the provider failed.
     """
-    llm = LLMService()
+    llm = with_fallback(LLMService())
     text = _CITATION.sub("", llm.generate(_GENERAL_SYSTEM, question)).strip()
 
     return KnowledgeAnswer(
@@ -732,11 +822,17 @@ def answer_question(
     if not asked:
         raise KnowledgeError("Ask a question first.")
 
+    if _ABOUT_ITSELF.search(asked):
+        return _general_answer(asked)
+
     scopes = _scopes(workspace)
     if not scopes:
         return _general_answer(asked)
 
-    generator = RAGAnswerGenerator(reranker=_ScopedReranker(CrossEncoderReranker(), scopes))
+    generator = RAGAnswerGenerator(
+        reranker=_ScopedReranker(CrossEncoderReranker(), scopes),
+        llm=with_fallback(LLMService()),
+    )
     result = generator.answer(asked)
     if not result.answered_from_context:
         return _general_answer(asked)

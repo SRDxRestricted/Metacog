@@ -35,6 +35,7 @@ from .knowledge import (
     KnowledgeError,
     KnowledgeQuestion,
     KnowledgeUploadResult,
+    KnowledgeWorkspaceDeleteResult,
     MissingCitationError,
     NoteTooLarge,
     NoteUnreadable,
@@ -42,6 +43,7 @@ from .knowledge import (
     RerankTokenLimit,
     answer_question,
     delete_note,
+    delete_workspace,
     ingest_note,
     list_documents,
 )
@@ -508,6 +510,30 @@ def knowledge_delete(document: str = "") -> KnowledgeDeleteResult:
     """
     try:
         return delete_note(document)
+    except KnowledgeError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post(
+    "/knowledge/workspaces/delete",
+    response_model=KnowledgeWorkspaceDeleteResult,
+    responses={
+        422: {"description": "The workspace key was blank"},
+        503: {"description": "No DATABASE_URL, or the database refused"},
+    },
+)
+def knowledge_delete_workspace(workspace: str = "") -> KnowledgeWorkspaceDeleteResult:
+    """Delete a whole workspace: all of its notes, then the workspace row.
+
+    Everything is matched by the id prefix the hub wrote the notes under, so
+    one transaction removes the chunks, the ``documents`` rows and the
+    ``workspaces`` row the hub created. It reports how many notes, chunks and
+    bytes went, so the page can say what was cleared.
+    """
+    try:
+        return delete_workspace(workspace)
     except KnowledgeError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except RuntimeError as exc:

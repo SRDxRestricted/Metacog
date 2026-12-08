@@ -3,8 +3,10 @@ import type { Note, Workspace } from "../lib/workspaces";
 import {
   askKnowledge,
   deleteNote,
+  deleteWorkspace,
   formatBytes,
   listNotes,
+  saveWorkspaces,
   useChat,
   useWorkspaces,
   workspaceGreeting,
@@ -17,9 +19,15 @@ type WorkspaceViewProps = {
   workspace: Workspace;
   others: Workspace[];
   onNoteDeleted: (note: Note) => void;
+  onWorkspaceDeleted: () => void;
 };
 
-function WorkspaceView({ workspace, others, onNoteDeleted }: WorkspaceViewProps) {
+function WorkspaceView({
+  workspace,
+  others,
+  onNoteDeleted,
+  onWorkspaceDeleted,
+}: WorkspaceViewProps) {
   const chat = useChat(workspace.id, workspaceGreeting(workspace), (question) =>
     askKnowledge(question, workspace.id),
   );
@@ -27,6 +35,9 @@ function WorkspaceView({ workspace, others, onNoteDeleted }: WorkspaceViewProps)
   const [noteError, setNoteError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
+  const [deletingWorkspace, setDeletingWorkspace] = useState(false);
+  const [confirmingWorkspace, setConfirmingWorkspace] = useState(false);
+  const [workspaceError, setWorkspaceError] = useState<string | null>(null);
 
   useEffect(() => {
     let live = true;
@@ -74,6 +85,28 @@ function WorkspaceView({ workspace, others, onNoteDeleted }: WorkspaceViewProps)
     } finally {
       setDeleting(null);
       setConfirming(null);
+    }
+  };
+
+  const removeWorkspace = async () => {
+    if (!confirmingWorkspace) {
+      setConfirmingWorkspace(true);
+      return;
+    }
+
+    setDeletingWorkspace(true);
+    setWorkspaceError(null);
+
+    try {
+      await deleteWorkspace(workspace.id);
+      onWorkspaceDeleted();
+    } catch (error) {
+      setWorkspaceError(
+        error instanceof Error ? error.message : "That workspace could not be deleted.",
+      );
+      setConfirmingWorkspace(false);
+    } finally {
+      setDeletingWorkspace(false);
     }
   };
 
@@ -209,6 +242,25 @@ function WorkspaceView({ workspace, others, onNoteDeleted }: WorkspaceViewProps)
               )}
             </div>
 
+            <div className="mt-6 border-t border-sand/25 pt-5">
+              <button
+                type="button"
+                onClick={() => void removeWorkspace()}
+                disabled={deletingWorkspace}
+                className="font-mono text-[9px] uppercase tracking-[0.22em] text-taupe transition-colors duration-300 hover:text-cream disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {deletingWorkspace
+                  ? "Deleting…"
+                  : confirmingWorkspace
+                    ? "Confirm: delete this workspace"
+                    : "Delete this workspace"}
+              </button>
+              <p className="mt-2 max-w-[44ch] font-mono text-[9px] uppercase leading-relaxed tracking-[0.16em] text-taupe/80">
+                {workspaceError ??
+                  "Removes every note in it from the database, and the workspace from this browser."}
+              </p>
+            </div>
+
             <p className="mt-6 border-l border-sand/50 pl-5 text-[13px] leading-relaxed text-taupe">
               Every answer on this page is read from {documentCount} documents inside{" "}
               {workspace.title}. Nothing outside this workspace is searched, and the hub chat is
@@ -318,6 +370,12 @@ export function WorkspaceChat({ workspaceId }: { workspaceId: string }) {
     <WorkspaceView
       workspace={workspace}
       others={workspaces.filter((item) => item.id !== workspace.id).slice(0, 4)}
+      onWorkspaceDeleted={() => {
+        const remaining = workspaces.filter((item) => item.id !== workspace.id);
+        saveWorkspaces(remaining);
+        setWorkspaces(remaining);
+        window.location.hash = "#/knowledge";
+      }}
       onNoteDeleted={(note) =>
         setWorkspaces((current) =>
           current.map((item) =>
