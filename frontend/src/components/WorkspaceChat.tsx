@@ -1,5 +1,5 @@
 import type { Workspace } from "../lib/workspaces";
-import { useChat, useWorkspaces, workspaceGreeting, workspaceReply } from "../lib/workspaces";
+import { askKnowledge, useChat, useWorkspaces, workspaceGreeting } from "../lib/workspaces";
 import { ChatPanel } from "./ChatPanel";
 import { Nav } from "./Nav";
 import { Reveal, Shell } from "./primitives";
@@ -11,7 +11,7 @@ type WorkspaceViewProps = {
 
 function WorkspaceView({ workspace, others }: WorkspaceViewProps) {
   const chat = useChat(workspace.id, workspaceGreeting(workspace), (question) =>
-    workspaceReply(workspace, question),
+    askKnowledge(question, workspace.id),
   );
 
   const facts = [

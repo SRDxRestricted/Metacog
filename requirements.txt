@@ -1,11 +1,19 @@
-# Metacog interview API - the slim dependency set for hosting `app/` on its own.
+# Metacog API - the dependency set for hosting `app/` on its own.
 #
-# The full stack (embeddings, torch, sentence-transformers, reranking) lives in
-# rag/requirements.txt and is only needed to run the RAG pipeline. The interview
-# API imports `rag.src.llm_service`, which uses the standard library plus
-# python-dotenv, so this file is enough to serve it:
+# The API serves the interview module and the Knowledge Hub routes.
+# `app/knowledge.py` imports the `rag/` pipeline, and every `rag/src` module is
+# written to be importable without the models loaded: the embedding model and
+# the cross-encoder are imported inside the functions that use them. That means
+# this file installs everything the API needs to *start* and to serve the
+# interview routes, plus the database layer the knowledge routes query.
 #
-#   pip install -r requirements.txt
+# The embedder itself is the one thing left out: `sentence-transformers` and
+# `torch` are heavy (several GB, ~600 MB resident for both models) and a host
+# that cannot afford them should say so rather than fail to deploy. Install
+# `rag/requirements.txt` as well wherever the Knowledge Hub has to answer; the
+# routes return 503 with a plain explanation until they are present.
+#
+#   pip install -r requirements.txt -r rag/requirements.txt
 #   uvicorn app.main:app --host 0.0.0.0 --port $PORT
 #
 # Versions match rag/requirements.txt so local and hosted installs stay aligned.
@@ -18,6 +26,16 @@ pydantic==2.14.4
 # --- Configuration ---------------------------------------------------------
 python-dotenv==1.2.4
 
-# --- Document ingestion (résumé upload) ------------------------------------
+# --- Document ingestion (résumé upload, and PDF notes) ---------------------
 pymupdf==1.28.2
 python-docx==1.2.0
+
+# --- Database (Postgres + pgvector) ----------------------------------------
+# `rag/src/database.py` maps the schema, so the ORM and the vector type are
+# needed as soon as `app/knowledge.py` is imported.
+sqlalchemy==2.1.9
+psycopg[binary]==3.3.9
+pgvector==0.5.1
+
+# --- Numerics (embeddings arrive as numpy arrays) --------------------------
+numpy==2.4.6

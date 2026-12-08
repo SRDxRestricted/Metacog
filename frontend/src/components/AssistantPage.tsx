@@ -145,6 +145,11 @@ export function AssistantPage() {
                     onChange={(event) => pickSubject(event.target.value)}
                     className={FIELD_CLASS}
                   >
+                    {workspaces.length === 0 ? (
+                      <option value="" className="bg-ink text-bone">
+                        No subjects yet — upload notes first
+                      </option>
+                    ) : null}
                     {workspaces.map((workspace) => (
                       <option
                         key={workspace.id}

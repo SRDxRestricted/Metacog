@@ -203,6 +203,38 @@ export function SkillsPage() {
           </Shell>
         </section>
 
+        {topics.length === 0 ? (
+          <Shell className="pt-12 sm:pt-14">
+            <div className="border border-dashed border-sand/40 bg-espresso/40 p-6 sm:p-7">
+              <p className="font-mono text-[10px] uppercase tracking-[0.28em] text-sand">
+                Nothing rated yet
+              </p>
+
+              <p className="mt-3 max-w-[62ch] text-[13px] leading-relaxed text-taupe">
+                Every rating on this page comes from your own practice, so with nothing practised
+                yet there is nothing to measure. Run an interview in the studio — each topic you
+                answer is rated here — or upload notes in the knowledge hub to give the loop
+                something to ask about.
+              </p>
+
+              <div className="mt-5 flex flex-wrap items-center gap-5">
+                <a
+                  href="#/interview"
+                  className="bg-cream px-5 py-3 font-mono text-[10px] uppercase tracking-[0.26em] text-ink transition-colors duration-300 hover:bg-linen"
+                >
+                  Run an interview
+                </a>
+                <a
+                  href="#/knowledge"
+                  className="font-mono text-[10px] uppercase tracking-[0.24em] text-cream underline decoration-sand/50 underline-offset-4 transition-colors duration-300 hover:decoration-cream"
+                >
+                  Upload notes →
+                </a>
+              </div>
+            </div>
+          </Shell>
+        ) : null}
+
         <Shell className="grid gap-3 pt-12 sm:grid-cols-3 sm:gap-4 sm:pt-14">
           <Standing
             label="Strongest"
@@ -266,8 +298,8 @@ export function SkillsPage() {
               <ul>
                 {visible.length === 0 ? (
                   <li className="px-5 py-10 text-[13px] leading-relaxed text-taupe">
-                    No topics in this subject yet. Log a result, or add the subject in the
-                    knowledge hub.
+                    No topics in this subject yet. Run an interview, and the topics you answer
+                    are rated here.
                   </li>
                 ) : null}
 
@@ -339,7 +371,13 @@ export function SkillsPage() {
                   onClick={() => setLogging((current) => !current)}
                   aria-expanded={logging}
                   aria-controls="log-session"
-                  className="flex items-center gap-2 font-mono text-[9px] uppercase tracking-[0.24em] text-cream transition-colors duration-300 hover:text-bone"
+                  disabled={topics.length === 0}
+                  title={
+                    topics.length === 0
+                      ? "There is no topic to log against yet — run an interview first"
+                      : undefined
+                  }
+                  className="flex items-center gap-2 font-mono text-[9px] uppercase tracking-[0.24em] text-cream transition-colors duration-300 hover:text-bone disabled:cursor-not-allowed disabled:text-taupe"
                 >
                   <span aria-hidden="true" className="text-sm leading-none">
                     +
@@ -348,7 +386,7 @@ export function SkillsPage() {
                 </button>
               </div>
 
-              {logging ? (
+              {logging && topics.length > 0 ? (
                 <form
                   id="log-session"
                   onSubmit={submitLog}
@@ -437,6 +475,12 @@ export function SkillsPage() {
               <p className="font-mono text-[9.5px] uppercase tracking-[0.3em] text-sand">
                 Work on next
               </p>
+
+              {scored.length === 0 ? (
+                <p className="mt-5 text-[12.5px] leading-relaxed text-taupe">
+                  Nothing to order yet. A recorded result gives this list its first entry.
+                </p>
+              ) : null}
 
               <ol className="mt-5 space-y-5">
                 {scored.slice(0, 3).map((entry, index) => (

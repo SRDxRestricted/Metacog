@@ -38,6 +38,13 @@ const PROTECTED: Route["page"][] = [
   "skills",
 ];
 
+/**
+ * Development only: `bun run dev` opens protected pages without a Supabase
+ * session so the UI can be worked on locally. Production builds (`bun run
+ * build`) still require a session — `import.meta.env.DEV` is false there.
+ */
+const DEV_BYPASS_AUTH = import.meta.env.DEV;
+
 function parseRoute(hash: string): Route {
   if (hash.startsWith("#/auth")) {
     return { page: "auth" };
@@ -100,7 +107,7 @@ export default function App() {
   const { session, loading } = useSession();
 
   const needsAuth = PROTECTED.includes(route.page);
-  const blocked = needsAuth && !loading && !session;
+  const blocked = needsAuth && !loading && !session && !DEV_BYPASS_AUTH;
 
   useEffect(() => {
     if (route.page !== "home") {
@@ -108,13 +115,15 @@ export default function App() {
     }
   }, [route.page, hash]);
 
+  // The auth page itself is untouched: sign in and sign out still work when you
+  // go there, they are just no longer forced.
   useEffect(() => {
     if (blocked) {
       window.location.hash = "#/auth";
     }
   }, [blocked]);
 
-  if (loading && needsAuth) {
+  if (loading && needsAuth && !DEV_BYPASS_AUTH) {
     return <Waiting />;
   }
 
