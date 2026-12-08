@@ -8,6 +8,8 @@ type Props = {
   remote: boolean;
   loading: boolean;
   onClose: () => void;
+  /** Called once, when the last quiz question is answered. */
+  onQuizScore?: (correct: number, answered: number) => void;
 };
 
 function Loading({ entry, topic }: { entry: string; topic: string }) {
@@ -80,12 +82,37 @@ function Explanations({ studio }: { studio: Studio }) {
   );
 }
 
-function Quiz({ studio }: { studio: Studio }) {
+function Quiz({
+  studio,
+  onScore,
+}: {
+  studio: Studio;
+  onScore?: (correct: number, answered: number) => void;
+}) {
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const answered = studio.quiz.filter((question) => answers[question.id]).length;
   const correct = studio.quiz.filter(
     (question) => answers[question.id] === question.answer,
   ).length;
+
+  // The score is recorded once the whole quiz is answered, and only once per
+  // set of questions, so going back over a question cannot double-count it.
+  const reported = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (answered === 0 || answered < studio.quiz.length) {
+      return;
+    }
+
+    const fingerprint = `${studio.subject.id}:${studio.topic}:${answered}:${correct}`;
+
+    if (reported.current === fingerprint) {
+      return;
+    }
+
+    reported.current = fingerprint;
+    onScore?.(correct, answered);
+  }, [answered, correct, onScore, studio]);
 
   return (
     <section aria-labelledby="quiz-heading">
@@ -265,7 +292,14 @@ function Adaptation({ studio }: { studio: Studio }) {
   );
 }
 
-export function AssistantOutput({ mode, studio, remote, loading, onClose }: Props) {
+export function AssistantOutput({
+  mode,
+  studio,
+  remote,
+  loading,
+  onClose,
+  onQuizScore,
+}: Props) {
   const entry = MODES.find((item) => item.id === mode) ?? MODES[0]!;
   const closeButton = useRef<HTMLButtonElement>(null);
   const close = useRef(onClose);
@@ -338,7 +372,7 @@ export function AssistantOutput({ mode, studio, remote, loading, onClose }: Prop
             </div>
           ) : mode === "quiz" ? (
             <div className="mt-8">
-              <Quiz studio={studio} />
+              <Quiz studio={studio} onScore={onQuizScore} />
             </div>
           ) : mode === "cards" ? (
             <div className="mt-8">

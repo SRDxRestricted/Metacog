@@ -70,6 +70,60 @@ export function appendSession(topic: Topic, kind: SessionKind, score: number): T
 
 export type InterviewScore = { focus: string; score: number };
 
+/**
+ * A quiz result, in the same store the interview writes to.
+ *
+ * A quiz is a session like any other: it is rated on its own, and the blended
+ * rating weighs it against the latest interview. The topic is matched by name,
+ * so a quiz taken on a topic the interview already rated adds to that topic
+ * instead of starting a second one beside it.
+ */
+export function recordQuiz(
+  topics: Topic[],
+  result: { name: string; subject: string; score: number },
+): Topic[] {
+  const key = normaliseLabel(result.name);
+
+  if (!key) {
+    return topics;
+  }
+
+  const value = Math.max(0, Math.min(100, Math.round(result.score)));
+  const found = topics.findIndex((topic) => normaliseLabel(topic.name) === key);
+
+  if (found >= 0) {
+    const topic = topics[found]!;
+
+    return [
+      ...topics.slice(0, found),
+      appendSession(topic, "quiz", value),
+      ...topics.slice(found + 1),
+    ];
+  }
+
+  const id = `${key.replace(/\s+/g, "-")}-${Math.random().toString(36).slice(2, 6)}`;
+
+  return [
+    ...topics,
+    {
+      id,
+      name: result.name.trim(),
+      subject: result.subject || "Quiz practice",
+      code: "QUIZ 100",
+      weight: 2,
+      target: 75,
+      sessions: [
+        {
+          id: `${id}-s1`,
+          kind: "quiz",
+          score: value,
+          date: new Date().toISOString().slice(0, 10),
+        },
+      ],
+    },
+  ];
+}
+
 function normaliseLabel(value: string) {
   return value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 }

@@ -3,14 +3,21 @@ import type { FormEvent } from "react";
 import {
   appendSession,
   band,
+  confidenceGap,
   lastPractised,
   momentum,
   nextAction,
+  overdueBy,
   priority,
   rating,
   readability,
+  reviewDue,
   sessionsOf,
+  subjectSummaries,
   useSkillTopics,
+  volatility,
+  VIEWS,
+  type ScoringView,
   type SessionKind,
   type Topic,
 } from "../lib/skills";
@@ -113,6 +120,7 @@ function Standing({
 
 export function SkillsPage() {
   const [topics, setTopics] = useSkillTopics();
+  const [view, setView] = useState<ScoringView>("blended");
   const [subject, setSubject] = useState("all");
   const [openId, setOpenId] = useState<string | null>(null);
   const [logging, setLogging] = useState(false);
@@ -121,15 +129,16 @@ export function SkillsPage() {
   const [logScore, setLogScore] = useState(60);
 
   const subjects = [...new Set(topics.map((topic) => topic.subject))];
-  const readout = readability(topics);
+  const readout = readability(topics, view);
+  const summaries = subjectSummaries(topics, view);
   const totalSessions = topics.reduce((total, topic) => total + topic.sessions.length, 0);
 
   const scored = topics
     .map((topic) => ({
       topic,
-      value: rating(topic),
+      value: rating(topic, view),
       move: momentum(topic),
-      priority: priority(topic),
+      priority: priority(topic, view),
       last: lastPractised(topic),
     }))
     .sort((a, b) => b.priority - a.priority);
@@ -268,6 +277,42 @@ export function SkillsPage() {
           />
         </Shell>
 
+        {summaries.length > 1 ? (
+          <Shell className="grid gap-3 pt-3 sm:grid-cols-2 lg:grid-cols-3">
+            {summaries.map((entry) => (
+              <button
+                key={entry.subject}
+                type="button"
+                aria-pressed={subject === entry.subject}
+                onClick={() => setSubject(entry.subject)}
+                title={`${entry.sessions} sessions across ${entry.topics} topics`}
+                className={`border p-4 text-left transition-colors duration-300 ${
+                  subject === entry.subject
+                    ? "border-cream/70 bg-cream/[0.06]"
+                    : "border-sand/25 hover:border-sand/60 hover:bg-cream/[0.03]"
+                }`}
+              >
+                <span className="block truncate font-mono text-[8.5px] uppercase tracking-[0.24em] text-sand">
+                  {entry.subject}
+                </span>
+
+                <span className="mt-2 flex flex-wrap items-baseline gap-2">
+                  <span className="font-display text-2xl leading-none text-bone">
+                    {entry.rating}
+                  </span>
+                  <span className="font-mono text-[9px] uppercase tracking-[0.18em] text-taupe">
+                    {entry.topics} topics · {entry.sessions} sessions
+                  </span>
+                </span>
+
+                <span className="mt-2 block text-[11.5px] leading-relaxed text-taupe">
+                  Weakest: {entry.weakest.name}
+                </span>
+              </button>
+            ))}
+          </Shell>
+        ) : null}
+
         <Shell className="grid gap-10 py-12 lg:grid-cols-12 lg:gap-12 lg:py-14">
           <div className="min-w-0 lg:col-span-8">
             <div className="border border-sand/25 bg-cream/[0.02]">
@@ -276,23 +321,44 @@ export function SkillsPage() {
                   Ratings
                 </p>
 
-                <label className="flex items-center gap-2 font-mono text-[9px] uppercase tracking-[0.2em] text-taupe">
-                  <span className="sr-only">Filter by subject</span>
-                  <select
-                    value={subject}
-                    onChange={(event) => setSubject(event.target.value)}
-                    className="border border-sand/30 bg-ink px-2.5 py-2 font-mono text-[9px] uppercase tracking-[0.2em] text-bone focus:border-cream/60 focus:outline-none"
-                  >
-                    <option value="all" className="bg-ink text-bone">
-                      All subjects
-                    </option>
-                    {subjects.map((entry) => (
-                      <option key={entry} value={entry} className="bg-ink text-bone">
-                        {entry}
-                      </option>
+                <div className="flex flex-wrap items-center gap-2">
+                  <div role="group" aria-label="Scoring view" className="flex gap-1">
+                    {VIEWS.map((entry) => (
+                      <button
+                        key={entry.id}
+                        type="button"
+                        aria-pressed={view === entry.id}
+                        title={entry.note}
+                        onClick={() => setView(entry.id)}
+                        className={`border px-2.5 py-2 font-mono text-[8px] uppercase tracking-[0.18em] transition-colors duration-300 ${
+                          view === entry.id
+                            ? "border-cream bg-cream text-ink"
+                            : "border-sand/30 text-taupe hover:border-cream/60 hover:text-cream"
+                        }`}
+                      >
+                        {entry.label}
+                      </button>
                     ))}
-                  </select>
-                </label>
+                  </div>
+
+                  <label className="flex items-center gap-2 font-mono text-[9px] uppercase tracking-[0.2em] text-taupe">
+                    <span className="sr-only">Filter by subject</span>
+                    <select
+                      value={subject}
+                      onChange={(event) => setSubject(event.target.value)}
+                      className="border border-sand/30 bg-ink px-2.5 py-2 font-mono text-[9px] uppercase tracking-[0.2em] text-bone focus:border-cream/60 focus:outline-none"
+                    >
+                      <option value="all" className="bg-ink text-bone">
+                        All subjects
+                      </option>
+                      {subjects.map((entry) => (
+                        <option key={entry} value={entry} className="bg-ink text-bone">
+                          {entry}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
               </div>
 
               <ul>
@@ -325,6 +391,7 @@ export function SkillsPage() {
                           <span className="mt-2 block font-mono text-[8.5px] uppercase tracking-[0.22em] text-taupe">
                             {entry.topic.subject} ·{" "}
                             {entry.last ? `${entry.last.days}d ago` : "no sessions"}
+                            {reviewDue(entry.topic, view) ? " · review due" : ""}
                           </span>
                         </span>
 
@@ -359,7 +426,9 @@ export function SkillsPage() {
                         </span>
                       </button>
 
-                      {open ? <TopicDetail topic={entry.topic} id={detailId} /> : null}
+                      {open ? (
+                        <TopicDetail topic={entry.topic} id={detailId} view={view} />
+                      ) : null}
                     </li>
                   );
                 })}
@@ -524,9 +593,20 @@ export function SkillsPage() {
   );
 }
 
-function TopicDetail({ topic, id }: { topic: Topic; id: string }) {
-  const value = rating(topic);
+function TopicDetail({
+  topic,
+  id,
+  view,
+}: {
+  topic: Topic;
+  id: string;
+  view: ScoringView;
+}) {
+  const value = rating(topic, view);
   const last = lastPractised(topic);
+  const gap = confidenceGap(topic);
+  const swing = volatility(topic);
+  const late = overdueBy(topic, view);
 
   return (
     <div id={id} className="border-t border-sand/20 bg-espresso/40 px-5 py-5">
@@ -556,11 +636,41 @@ function TopicDetail({ topic, id }: { topic: Topic; id: string }) {
             </span>
           </p>
 
-          <p className="mt-3 text-[12.5px] leading-relaxed text-taupe">{nextAction(topic)}</p>
+          <p className="mt-3 text-[12.5px] leading-relaxed text-taupe">
+            {nextAction(topic, view)}
+          </p>
 
           <p className="mt-3 font-mono text-[8.5px] uppercase tracking-[0.18em] text-taupe">
             {last ? `Last practised ${last.days} days ago` : "No sessions logged"}
           </p>
+
+          <dl className="mt-3 space-y-1.5 border-t border-sand/20 pt-3 text-[11.5px] leading-snug">
+            {gap !== null ? (
+              <div className="flex items-baseline justify-between gap-3">
+                <dt className="text-taupe">Interview vs quiz</dt>
+                <dd className="font-mono text-[11px] text-cream">
+                  {gap > 0 ? "+" : ""}
+                  {Math.round(gap)}
+                </dd>
+              </div>
+            ) : null}
+
+            {topic.sessions.length > 1 ? (
+              <div className="flex items-baseline justify-between gap-3">
+                <dt className="text-taupe">Volatility across the last six</dt>
+                <dd className="font-mono text-[11px] text-cream">
+                  {Math.round(swing)}
+                </dd>
+              </div>
+            ) : null}
+
+            <div className="flex items-baseline justify-between gap-3">
+              <dt className="text-taupe">Review</dt>
+              <dd className={late > 0 ? "font-mono text-[11px] text-cream" : "font-mono text-[11px] text-taupe"}>
+                {late > 0 ? `${late}d overdue` : "on schedule"}
+              </dd>
+            </div>
+          </dl>
 
           <a
             href="#/interview"

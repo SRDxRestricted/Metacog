@@ -6,6 +6,7 @@ import {
   type Studio,
 } from "../lib/assistant";
 import { generateMode, listTopics } from "../lib/llm";
+import { recordQuiz, useSkillTopics } from "../lib/skills";
 import { useWorkspaces } from "../lib/workspaces";
 import { AssistantOutput } from "./AssistantOutput";
 import { Nav } from "./Nav";
@@ -13,6 +14,8 @@ import { FIELD_CLASS, Reveal, SectionLabel, Shell } from "./primitives";
 
 export function AssistantPage() {
   const [workspaces] = useWorkspaces();
+  const [, setSkillTopics] = useSkillTopics();
+  const [recorded, setRecorded] = useState<string | null>(null);
   const [subjectId, setSubjectId] = useState(workspaces[0]?.id ?? "");
   const [topic, setTopic] = useState("");
   const [mode, setMode] = useState<ModeId | null>(null);
@@ -84,6 +87,29 @@ export function AssistantPage() {
     setStudio(null);
     setRemote(false);
     setOpen(null);
+  };
+
+  // A finished quiz is a practice session, so it is rated on the skills page
+  // against the interviews already there.
+  const recordQuizScore = (correct: number, answered: number) => {
+    if (!subject || !topic || answered === 0) {
+      return;
+    }
+
+    const score = Math.round((correct / answered) * 100);
+
+    setSkillTopics((current) =>
+      recordQuiz(current, {
+        name: topic,
+        // The plain name, so a quiz joins the subject the interview already
+        // made instead of starting a second card beside it.
+        subject: subject.title,
+        score,
+      }),
+    );
+    setRecorded(
+      `${score}% on ${topic} saved to skill intelligence, as a quiz session.`,
+    );
   };
 
   const generate = async () => {
@@ -303,6 +329,18 @@ export function AssistantPage() {
                 <p className="max-w-[42ch] text-[12px] leading-relaxed text-taupe">
                   {hint}
                 </p>
+
+                {recorded ? (
+                  <p role="status" className="max-w-[42ch] text-[12px] leading-relaxed text-cream">
+                    {recorded}{" "}
+                    <a
+                      href="#/skills"
+                      className="underline decoration-sand/50 underline-offset-4 transition-colors duration-300 hover:decoration-cream"
+                    >
+                      Open skills →
+                    </a>
+                  </p>
+                ) : null}
               </div>
             </div>
 
@@ -404,6 +442,7 @@ export function AssistantPage() {
           remote={remote}
           loading={open.loading}
           onClose={close}
+          onQuizScore={recordQuizScore}
         />
       ) : null}
     </div>
