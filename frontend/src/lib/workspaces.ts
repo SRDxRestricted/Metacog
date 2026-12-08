@@ -20,6 +20,8 @@ export type ChatMessage = {
   role: "user" | "ai";
   text: string;
   sources?: Source[];
+  /** `false` when the API answered "the notes do not cover this". */
+  answered?: boolean;
 };
 
 const WORKSPACES_KEY = "metacog.workspaces.v2";
@@ -167,7 +169,7 @@ export async function uploadNote(input: {
 export async function askKnowledge(
   question: string,
   workspaceId?: string,
-): Promise<{ text: string; sources: Source[] }> {
+): Promise<{ text: string; sources: Source[]; answered: boolean }> {
   const response = await fetch(`${API_URL}/knowledge/ask`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -190,6 +192,7 @@ export async function askKnowledge(
       label: source.label,
       page: source.page,
     })),
+    answered: answer.answered_from_context,
   };
 }
 
@@ -254,7 +257,7 @@ export function workspaceGreeting(workspace: Workspace): ChatMessage {
 export function useChat(
   scopeKey: string,
   greeting: ChatMessage,
-  reply: (question: string) => Promise<{ text: string; sources: Source[] }>,
+  reply: (question: string) => Promise<{ text: string; sources: Source[]; answered?: boolean }>,
 ) {
   const [store, setStore] = useStoredState<Record<string, ChatMessage[]>>(CHATS_KEY, {});
   const [pending, setPending] = useState(false);
@@ -288,6 +291,7 @@ export function useChat(
         role: "ai",
         text: answer.text,
         sources: answer.sources,
+        answered: answer.answered,
       });
     } catch (error) {
       append({

@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import type { ChatMessage } from "../lib/workspaces";
 import { FIELD_CLASS } from "./primitives";
+import { RichText } from "./RichText";
 
 type ChatPanelProps = {
   eyebrow: string;
@@ -83,10 +84,13 @@ export function ChatPanel({
           ) : (
             <div key={message.id} className="max-w-[92%]">
               <p className="font-mono text-[9px] uppercase tracking-[0.28em] text-sand">
-                Metacog · cited
+                {message.answered === false ? "Metacog · general knowledge" : "Metacog · cited"}
               </p>
-              <p className="mt-2 text-sm leading-[1.7] text-bone/90">{message.text}</p>
-              {message.sources && message.sources.length > 0 ? (
+              <RichText
+                text={message.text}
+                className="mt-2 text-sm leading-[1.7] text-bone/90"
+              />
+              {message.answered !== false && message.sources && message.sources.length > 0 ? (
                 <ul className="mt-3 space-y-1">
                   {message.sources.map((source) => (
                     <li

@@ -70,8 +70,19 @@ Rules:
 3. Cite only a document and page that appear in SOURCES. Never invent a
    document, a page number or a citation.
 4. If the sources do not contain the answer, reply with exactly this sentence
-   and nothing else: "{insufficient}"
-5. Be concise and answer in your own words; quote only what is necessary."""
+   and nothing else — no bold, no bullets, no added words: "{insufficient}"
+5. Be concise and answer in your own words; quote only what is necessary.
+6. Write for a reader, not as one block of text:
+   - Start with one short sentence that answers the question directly.
+   - When the answer has several parts, list them as "- " bullets, each
+     opening with a short bold lead-in, e.g.
+     "- **Query processing:** chooses an efficient plan ...".
+   - Use **bold** for the name of a term, component or role, and for nothing
+     else. Do not bold whole sentences.
+   - Separate paragraphs with one blank line.
+7. Put each citation at the end of the sentence it supports, outside any bold
+   text, exactly as the source is labelled.
+8. Do not use headings (#), tables, code fences or nested lists."""
 
 
 def build_system_prompt() -> str:

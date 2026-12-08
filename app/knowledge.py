@@ -33,6 +33,7 @@ Design notes
 
 from __future__ import annotations
 
+import re
 import sys
 import tempfile
 import threading
@@ -51,7 +52,14 @@ from sqlalchemy import delete, select  # noqa: E402
 
 from src.answer_generator import MissingCitationError, RAGAnswerGenerator  # noqa: E402
 from src.chunking import ChunkingConfig, chunk_document  # noqa: E402
-from src.database import ChunkRecord, create_db_engine, session_factory  # noqa: E402
+from src.database import (  # noqa: E402
+    ChunkRecord,
+    DocumentRecord,
+    UserRecord,
+    WorkspaceRecord,
+    create_db_engine,
+    session_factory,
+)
 from src.embedding_service import embed_chunks  # noqa: E402
 from src.pdf_extractor import (  # noqa: E402
     PageText,
@@ -59,7 +67,7 @@ from src.pdf_extractor import (  # noqa: E402
     PdfExtractionError,
     extract_pdf,
 )
-from src.prompts import INSUFFICIENT_CONTEXT_ANSWER  # noqa: E402
+from src.llm_service import LLMService  # noqa: E402
 from src.reranker import (  # noqa: E402
     CrossEncoderReranker,
     RerankModelError,
@@ -96,6 +104,38 @@ _ID_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_DNS, "metacog.knowledge")
 #: How many notes one question may read across. Each extra note is one more
 #: retrieval pass, so the list is bounded instead of unbounded.
 MAX_SCOPES = 12
+
+#: The lowest cross-encoder logit that still counts as evidence for a question.
+#:
+#: The reranker always returns its ``top_k`` candidates, however irrelevant, so
+#: without a floor a question no note answers would still be handed to the model
+#: as if the notes covered it. Measured with the pinned
+#: ``ms-marco-MiniLM-L6-v2`` on a note that answers some questions and none of
+#: the others: answerable questions scored +9.9 and +5.4, weak paraphrases -0.8
+#: and -3.6, and every question the note does not answer -9.2 to -11.4. A floor
+#: of -6.0 keeps the paraphrases and drops all of the absent ones with room on
+#: both sides, so an unanswered question reaches the model not at all.
+MIN_RERANK_SCORE = -6.0
+
+#: Instructions for an answer written when the notes hold nothing relevant.
+#: The notes are not quoted, so no citation may be written either: a citation
+#: would point at a page this answer never used.
+_GENERAL_SYSTEM = """You answer the user's question from your own general knowledge.
+
+Rules:
+1. Answer helpfully and concretely, in your own words.
+2. Never write a citation, a source label or a page number. No document is
+   being quoted for this answer.
+3. If the question depends on something you cannot know — the user's own
+   documents, private data, today's news — say that in one short sentence,
+   then answer the part you can.
+4. Format for reading: open with one short sentence; when the answer has
+   several parts use "- " bullets, each with a short bold lead-in; put one
+   blank line between paragraphs. No headings, tables or code fences."""
+
+#: A citation the model wrote anyway; removed from a general answer so nothing
+#: in it can claim to quote a source that was never read.
+_CITATION = re.compile(r"\s*\[\s*Source:[^\]]*\]")
 
 _ENGINE_LOCK = threading.Lock()
 _ENGINE = None
@@ -163,7 +203,13 @@ class KnowledgeSource(BaseModel):
 class KnowledgeAnswer(BaseModel):
     """A grounded answer and the notes it was written from."""
 
-    answer: str = Field(..., description="The answer, or the refusal sentence.")
+    answer: str = Field(
+        ...,
+        description=(
+            "The answer. When the notes do not cover the question it is "
+            "written from the model's own knowledge, with no sources."
+        ),
+    )
     answered_from_context: bool = Field(
         ..., description="False when nothing indexed answers the question."
     )
@@ -206,6 +252,99 @@ def _engine():
             if _ENGINE is None:
                 _ENGINE = create_db_engine()
     return _ENGINE
+
+
+#: The status a hub note's ``documents`` row is written with. Its chunks are
+#: written in the same request, so the note is retrievable once the row exists.
+_INDEXED = "indexed"
+
+
+def _owner_id(session) -> uuid.UUID:
+    """The account a hub note is filed under.
+
+    ``documents.uploaded_by`` is NOT NULL and points at ``users``, and
+    ``chunks.document_id`` points at ``documents.rag_key``, so a note cannot be
+    stored without a document, and a document cannot exist without a real
+    account. The hub carries no signed-in identity of its own, so it files
+    notes under the account this database has: exactly one, which is the person
+    running Metacog. A database with no account, or with several, is refused
+    with a sentence naming the reason rather than guessed at.
+    """
+    owners = list(
+        session.scalars(
+            select(UserRecord.id).order_by(UserRecord.created_at).limit(2)
+        )
+    )
+    if not owners:
+        raise RuntimeError(
+            "No account exists to own a hub note: sign in once so a users row "
+            "exists, then upload the note again."
+        )
+    if len(owners) > 1:
+        raise RuntimeError(
+            "This database has several accounts, so the hub cannot tell whose "
+            "note this is: it keeps no signed-in identity yet."
+        )
+    return owners[0]
+
+
+def _workspace_id(session, owner: uuid.UUID, key: str) -> uuid.UUID:
+    """The workspace row a hub workspace's notes are filed under.
+
+    One ``workspaces`` row per hub workspace, named after its key, created on
+    the first upload. ``workspaces.name`` is not unique, so it is looked up by
+    name and owner before a new one is written.
+    """
+    name = f"Knowledge hub ({key})"
+    existing = session.scalar(
+        select(WorkspaceRecord.id).where(
+            WorkspaceRecord.name == name,
+            WorkspaceRecord.created_by == owner,
+        )
+    )
+    if existing is not None:
+        return existing
+
+    workspace = WorkspaceRecord(created_by=owner, name=name)
+    session.add(workspace)
+    session.flush()
+    return workspace.id
+
+
+def _ensure_document(
+    engine, *, document_id: str, key: str, source: str, mime: str
+) -> None:
+    """Make sure ``chunks.document_id`` has the ``documents`` row it points at.
+
+    ``fk_chunks_document_id_documents`` makes a chunk without its document an
+    integrity error, so the row is written first and a re-upload reuses it: the
+    chunks of an earlier version are deleted and rewritten under the same
+    ``rag_key``, which keeps the note's identity (and every citation to it)
+    stable.
+    """
+    with session_factory(engine)() as session, session.begin():
+        owner = _owner_id(session)
+        workspace_id = _workspace_id(session, owner, key)
+        record = session.scalar(
+            select(DocumentRecord).where(DocumentRecord.rag_key == document_id)
+        )
+        if record is None:
+            session.add(
+                DocumentRecord(
+                    workspace_id=workspace_id,
+                    uploaded_by=owner,
+                    rag_key=document_id,
+                    file_name=(source or "pasted note")[:255],
+                    storage_key=f"hub/{key}/{document_id.rsplit('/', 1)[-1]}",
+                    mime_type=mime[:100],
+                    status=_INDEXED,
+                    doc_metadata={"hub_workspace": key},
+                )
+            )
+            return
+
+        record.file_name = (source or record.file_name)[:255]
+        record.status = _INDEXED
 
 
 def _delete_document(document_id: str) -> int:
@@ -333,6 +472,17 @@ def ingest_note(
         )
 
     embedded = embed_chunks(chunks)
+    _ensure_document(
+        engine,
+        document_id=document_id,
+        key=key,
+        source=source,
+        mime=(
+            "application/pdf"
+            if _is_pdf(source, body)
+            else "text/plain; charset=utf-8"
+        ),
+    )
     replaced = _delete_document(document_id)
     written = VectorStore(engine).insert_chunks(embedded)
 
@@ -367,6 +517,16 @@ class _ScopedReranker:
         self._reranker = reranker
         self._document_ids = tuple(document_ids)
 
+    @staticmethod
+    def _relevant(hits: Sequence) -> list:
+        """Drop candidates the cross-encoder does not consider evidence.
+
+        Applied to every note in scope before anything reaches the prompt, so a
+        question none of the notes answer produces no context at all: the
+        generator then returns the refusal sentence without calling a model.
+        """
+        return [hit for hit in hits if hit.rerank_score >= MIN_RERANK_SCORE]
+
     def retrieve(
         self,
         query: str,
@@ -375,13 +535,15 @@ class _ScopedReranker:
         document_id: str | None = None,
         candidate_k: int | None = None,
     ) -> list:
-        """The best hits across every note in scope."""
+        """The best hits across every note in scope, above the relevance floor."""
         if len(self._document_ids) == 1:
-            return self._reranker.retrieve(
-                query,
-                top_k=top_k,
-                document_id=self._document_ids[0],
-                candidate_k=candidate_k,
+            return self._relevant(
+                self._reranker.retrieve(
+                    query,
+                    top_k=top_k,
+                    document_id=self._document_ids[0],
+                    candidate_k=candidate_k,
+                )
             )
 
         # One pass per note: the retriever takes one document id, and a handful
@@ -397,7 +559,9 @@ class _ScopedReranker:
                     merged[hit.chunk_id] = hit
 
         candidates = sorted(merged.values(), key=lambda hit: -hit.similarity)
-        return self._reranker.rerank(query, candidates, top_k=top_k)
+        return self._relevant(
+            self._reranker.rerank(query, candidates, top_k=top_k)
+        )
 
 
 def _display(answer: str, document_id: str) -> str:
@@ -406,6 +570,31 @@ def _display(answer: str, document_id: str) -> str:
     if workspace is None:
         return answer
     return answer.replace(f"{_KEY_ROOT}/{workspace}/", "")
+
+
+def _general_answer(question: str) -> KnowledgeAnswer:
+    """Answer from the model's own knowledge, with no sources and no citations.
+
+    Reached when no chunk clears :data:`MIN_RERANK_SCORE`, or when the model
+    reads the chunks and says they do not answer the question. The answer is
+    returned with ``answered_from_context`` false and an empty ``sources``
+    list, so a caller can tell it apart from an answer read out of the notes:
+    nothing here quotes a document, and any citation the model writes anyway is
+    removed before the text is returned.
+
+    Raises:
+        LLMConfigError: no provider key is configured.
+        LLMRequestError, LLMResponseError: the provider failed.
+    """
+    llm = LLMService()
+    text = _CITATION.sub("", llm.generate(_GENERAL_SYSTEM, question)).strip()
+
+    return KnowledgeAnswer(
+        answer=text,
+        answered_from_context=False,
+        sources=[],
+        model=llm.model_name,
+    )
 
 
 def answer_question(
@@ -419,8 +608,10 @@ def answer_question(
             every indexed note.
 
     Returns:
-        The answer with the notes it cited. With nothing indexed (or nothing
-        matched) the refusal sentence comes back and no model is called.
+        The answer with the notes it cited, or — when nothing indexed clears
+        the relevance floor, or the model says those notes do not answer the
+        question — an answer from the model's own knowledge with no sources
+        and ``answered_from_context`` false.
 
     Raises:
         KnowledgeError: the question is blank.
@@ -435,13 +626,12 @@ def answer_question(
 
     scopes = _scopes(workspace)
     if not scopes:
-        return KnowledgeAnswer(
-            answer=INSUFFICIENT_CONTEXT_ANSWER,
-            answered_from_context=False,
-        )
+        return _general_answer(asked)
 
     generator = RAGAnswerGenerator(reranker=_ScopedReranker(CrossEncoderReranker(), scopes))
     result = generator.answer(asked)
+    if not result.answered_from_context:
+        return _general_answer(asked)
 
     sources = [
         KnowledgeSource(
