@@ -51,7 +51,7 @@ if str(_RAG_ROOT) not in sys.path:
 from sqlalchemy import delete, func, select  # noqa: E402
 
 from src.answer_generator import MissingCitationError, RAGAnswerGenerator  # noqa: E402
-from src.chunking import ChunkingConfig, chunk_document  # noqa: E402
+from src.chunking import Chunk, ChunkingConfig, chunk_document  # noqa: E402
 from src.database import (  # noqa: E402
     ChunkRecord,
     DocumentRecord,
@@ -60,7 +60,7 @@ from src.database import (  # noqa: E402
     create_db_engine,
     session_factory,
 )
-from src.embedding_service import embed_chunks  # noqa: E402
+from src.embedding_service import embed_chunks, get_default_service  # noqa: E402
 from src.pdf_extractor import (  # noqa: E402
     PageText,
     PdfDocument,
@@ -68,11 +68,13 @@ from src.pdf_extractor import (  # noqa: E402
     extract_pdf,
 )
 from src.llm_service import LLMService  # noqa: E402
+from src.prompts import build_context  # noqa: E402
 
 from .llm import with_fallback  # noqa: E402
 from src.reranker import (  # noqa: E402
     CrossEncoderReranker,
     RerankModelError,
+    RerankedChunk,
     RerankTokenLimit,
 )
 from src.retriever import DEFAULT_TOP_K, RetrievedChunk  # noqa: E402
@@ -169,6 +171,70 @@ _ABOUT_ITSELF = re.compile(
     r"|what\s+are\s+your\s+(capabilit|feature|function)"
     r")\b",
     re.IGNORECASE,
+)
+
+#: A study request: it asks for the shape of the notes — their topics, the
+#: questions an exam would ask, a summary — rather than for one fact inside
+#: them. No single passage answers it, so the cross-encoder scores every chunk
+#: as irrelevant to the question and :data:`MIN_RERANK_SCORE` drops them all;
+#: such a request is answered from a spread across the note instead.
+_STUDY_REQUEST = re.compile(
+    r"\b("
+    r"(important|exam|practice|expected|likely|sample|possible)\s+questions?"
+    r"|questions?\s+(from|on|out\s+of|based\s+on)"
+    r"|(topics?|concepts?|syllabus|chapters?|units?|subjects?)"
+    r"\s+(from|in|of|covered|listed)"
+    r"|(notes?|module|unit|chapter|document|pdf|syllabus|course)\b"
+    r"\s+\S+(\s+\S+){0,3}\s+(topics?|concepts?|summary|overview|syllabus)"
+    r"|(summar(y|ise|ize)|overview|key\s+points|revision|highlights?)"
+    r"|(what|which)\s+(is|are)\s+covered"
+    r")\b",
+    re.IGNORECASE,
+)
+
+#: How many passages of each note a study request reads. Enough to cover a
+#: module's headings and land in the prompt without crowding it out.
+_STUDY_SOURCES_PER_NOTE = 6
+
+#: The most sources one study answer reads, across every note in scope.
+_STUDY_SOURCES = 12
+
+#: Room for a topic list or a set of exam questions, which runs longer than a
+#: single answer does. Kept well under the provider's 1,000-tokens-a-minute
+#: output budget, which one oversized reservation alone would exhaust.
+_STUDY_MAX_TOKENS = 650
+
+#: The prompt for a study request. The hub's answer prompt hunts one fact in
+#: the passages and refuses when they do not state it; a topic list or an exam
+#: question is built *from* what they contain, so it is asked for directly,
+#: under the same source and citation rules.
+_STUDY_SYSTEM = """You build study material from the user's own uploaded notes.
+
+Rules:
+1. Use only the SOURCES below. Do not add a definition, fact or example they
+   do not contain.
+2. The SOURCES are passages taken from the notes in reading order. They may
+   describe a topic rather than name it, and they do not contain the topic
+   list, the summary or the questions being asked for: build it from what
+   they say.
+3. Write the material itself, never a note about what could be written, and
+   never ask the user for the notes — they are supplied below. Keep the form
+   the request asks for: exam questions are written as questions ("What is
+   ...?"), a topic list as short topic names, a summary as prose.
+4. Support every item with the label of the source it came from, copied
+   exactly: [Source: <document_id>, Page: <page_number>]. Cite only a document
+   and page that appear in SOURCES. Never invent a document, a page or a
+   citation.
+5. Format for reading: open with one short sentence, then "- " bullets, each
+   starting with a short **bold** lead-in, when the request has several parts.
+   No headings, tables or code fences.
+6. Keep the whole answer under 250 words: at most eight items, one line each.
+   Pick the most important ones rather than listing everything the sources
+   mention."""
+
+#: A citation written in a study answer, split into its document and page.
+_STUDY_CITATION = re.compile(
+    r"\[Source:\s*([^\],]+?)\s*,\s*Page:\s*(\d+)\s*\]"
 )
 
 _ENGINE_LOCK = threading.Lock()
@@ -609,6 +675,77 @@ def _read_note(body: bytes, filename: str, kind: str) -> PdfDocument:
             raise NoteUnreadable(str(exc)) from exc
 
 
+def _split_oversized(text: str, service, limit: int) -> list[tuple[int, str]]:
+    """Cut ``text`` into ``(offset, piece)`` pairs the embedder can read.
+
+    Each piece is at most ``limit`` tokens by the model's own tokenizer, and
+    the cut lands on whitespace whenever one is available so words stay whole.
+    """
+    pieces: list[tuple[int, str]] = []
+    start = 0
+    while start < len(text):
+        rest = text[start:]
+        if service.token_length(rest) <= limit:
+            piece = rest.strip()
+            if piece:
+                pieces.append((start + len(rest) - len(rest.lstrip()), piece))
+            break
+
+        low, high, cut = 1, len(rest), 1
+        while low <= high:
+            middle = (low + high) // 2
+            if service.token_length(rest[:middle]) <= limit:
+                cut = middle
+                low = middle + 1
+            else:
+                high = middle - 1
+
+        boundary = max(
+            rest.rfind(" ", 0, cut + 1),
+            rest.rfind("\n", 0, cut + 1),
+            rest.rfind("\t", 0, cut + 1),
+        )
+        if boundary > 0:
+            cut = boundary
+
+        piece = rest[:cut].strip()
+        if piece:
+            pieces.append((start + len(rest[:cut]) - len(rest[:cut].lstrip()), piece))
+        start += cut
+    return pieces
+
+
+def _fit_token_limit(chunks: Sequence[Chunk]) -> list[Chunk]:
+    """Split chunks the embedder would refuse, and renumber what is left.
+
+    :func:`~src.chunking.chunk_document` counts characters, while the model
+    counts tokens; dense prose can pack more than the model reads into one
+    chunk. The embedder rejects such a chunk rather than truncating it, which
+    failed the whole upload, so each chunk is measured with the model's own
+    tokenizer and cut at word boundaries until it fits.
+    """
+    service = get_default_service()
+    limit = service.max_seq_length
+    fitted: list[Chunk] = []
+    for chunk in chunks:
+        if service.token_length(chunk.text) <= limit:
+            pieces = [(0, chunk.text)]
+        else:
+            pieces = _split_oversized(chunk.text, service, limit)
+        for offset, text in pieces:
+            fitted.append(
+                Chunk(
+                    document_id=chunk.document_id,
+                    page_number=chunk.page_number,
+                    chunk_index=len(fitted) + 1,
+                    text=text,
+                    char_start=chunk.char_start + offset,
+                    char_end=chunk.char_start + offset + len(text),
+                )
+            )
+    return fitted
+
+
 # --------------------------------------------------------------------------- #
 # Stage 1: upload
 # --------------------------------------------------------------------------- #
@@ -663,7 +800,9 @@ def ingest_note(
             "images — export a text PDF, or paste the words in."
         )
 
-    chunks = chunk_document(document, ChunkingConfig(), document_id=document_id)
+    chunks = _fit_token_limit(
+        chunk_document(document, ChunkingConfig(), document_id=document_id)
+    )
     if not chunks:
         raise NoteUnreadable(
             "That note has text but no chunks could be built from it."
@@ -762,6 +901,81 @@ class _ScopedReranker:
         )
 
 
+def _named_notes(question: str, document_ids: Sequence[str]) -> list[str]:
+    """The notes a question names, or every note when it names none.
+
+    "important topics from module 2" has to read module 2, so a note whose own
+    name appears in the question (``module 2`` reads as ``module-2``) is the
+    one searched. Two- and three-word runs of the note's slug are matched, so a
+    part number or a chapter word is enough to pick the note out.
+    """
+    asked = re.sub(r"[^a-z0-9]+", "-", question.lower()).strip("-")
+    named: list[str] = []
+    for document_id in document_ids:
+        words = [word for word in Path(document_id).name.lower().split("-") if word]
+        runs = {
+            "-".join(words[start : start + size])
+            for size in (2, 3)
+            for start in range(len(words) - size + 1)
+        }
+        runs = {
+            run
+            for run in runs
+            if any(len(word) > 2 or word.isdigit() for word in run.split("-"))
+        }
+        if any(re.search(rf"(^|-){re.escape(run)}(-|$)", asked) for run in runs):
+            named.append(document_id)
+    return named or list(document_ids)
+
+
+def _spread_hits(document_ids: Sequence[str]) -> list:
+    """Passages sampled across each note in reading order, as reranked hits.
+
+    A study request is answered from the note as a whole, so each note
+    contributes passages at even intervals rather than the passages nearest
+    the question: the chapters and headings a topic list is built from are not
+    the passages that mention the words "important topics".
+    """
+    with session_factory(_engine())() as session:
+        rows = session.execute(
+            select(
+                ChunkRecord.chunk_id,
+                ChunkRecord.document_id,
+                ChunkRecord.page_number,
+                ChunkRecord.chunk_text,
+            )
+            .where(ChunkRecord.document_id.in_(list(document_ids)))
+            .order_by(ChunkRecord.document_id, ChunkRecord.chunk_index)
+        ).all()
+
+    grouped: dict[str, list] = {}
+    for row in rows:
+        grouped.setdefault(row.document_id, []).append(row)
+
+    hits = []
+    for document_id in document_ids:
+        chunks = grouped.get(document_id, [])
+        if not chunks:
+            continue
+        step = max(1, len(chunks) // _STUDY_SOURCES_PER_NOTE)
+        for row in chunks[::step][:_STUDY_SOURCES_PER_NOTE]:
+            hits.append(
+                RerankedChunk(
+                    chunk=RetrievedChunk(
+                        chunk_id=row.chunk_id,
+                        document_id=row.document_id,
+                        page_number=row.page_number,
+                        text=row.chunk_text,
+                        similarity=0.0,
+                    ),
+                    rerank_score=0.0,
+                    rerank_rank=len(hits) + 1,
+                    candidate_rank=len(hits) + 1,
+                )
+            )
+    return hits[:_STUDY_SOURCES]
+
+
 def _display(answer: str, document_id: str) -> str:
     """Strip the storage prefix so a citation reads as the note's own name."""
     workspace = _workspace_of(document_id)
@@ -791,6 +1005,85 @@ def _general_answer(question: str) -> KnowledgeAnswer:
         answer=text,
         answered_from_context=False,
         sources=[],
+        model=llm.model_name,
+    )
+
+
+def _study_answer(
+    question: str, hits: Sequence[RerankedChunk]
+) -> KnowledgeAnswer:
+    """Build the topic list, questions or summary a study request asks for.
+
+    The passages are the note sampled in reading order (:func:`_spread_hits`),
+    and the model writes the material from them under the study prompt. Any
+    citation that names a document or page not supplied is dropped before the
+    answer is returned, so nothing in it can quote a passage that was not read.
+    """
+    llm = with_fallback(LLMService())
+    allowed = {(hit.document_id, hit.page_number) for hit in hits}
+    cited: set[tuple[str, int]] = set()
+
+    def keep(match: re.Match[str]) -> str:
+        key = (match.group(1).strip(), int(match.group(2)))
+        if key not in allowed:
+            return ""
+        cited.add(key)
+        return match.group(0)
+
+    instruction = (
+        "Write the study material this request asks for, from the sources "
+        "above, and cite each item."
+    )
+    if re.search(r"\bquestions?\b", question, re.IGNORECASE):
+        instruction += (
+            "\n\nEach item must be phrased as a question that its cited "
+            "passage answers, not as a statement."
+        )
+    answer = ""
+    for attempt in range(2):
+        text = llm.generate(
+            _STUDY_SYSTEM,
+            "SOURCES\n\n"
+            f"{build_context(hits)}\n\n"
+            f"REQUEST: {question}\n\n"
+            f"{instruction}",
+            max_tokens=_STUDY_MAX_TOKENS,
+        )
+        cited.clear()
+        answer = _STUDY_CITATION.sub(keep, text).strip()
+        if cited:
+            break
+        instruction = (
+            "Write the study material this request asks for. Every bullet must "
+            "end with a citation copied from the sources above, in exactly this "
+            "form: [Source: <document_id>, Page: <page_number>]. Do not answer "
+            "without a citation."
+        )
+    if not cited:
+        raise MissingCitationError(
+            f"{llm.model_name} built study material without citing any of the "
+            f"{len(hits)} supplied sources"
+        )
+
+    sources = [
+        KnowledgeSource(
+            label=hit.document_id.rsplit("/", 1)[-1],
+            page=hit.page_number,
+            document=hit.document_id,
+            workspace=_workspace_of(hit.document_id),
+            cited=True,
+        )
+        for hit in hits
+        if (hit.document_id, hit.page_number) in cited
+    ]
+
+    for source in sources:
+        answer = _display(answer, source.document)
+
+    return KnowledgeAnswer(
+        answer=answer,
+        answered_from_context=True,
+        sources=sources,
         model=llm.model_name,
     )
 
@@ -827,6 +1120,16 @@ def answer_question(
 
     scopes = _scopes(workspace)
     if not scopes:
+        return _general_answer(asked)
+
+    # A study request asks about the note as a whole, so it is answered from a
+    # spread across the note it names: the relevance floor below exists to drop
+    # passages for a question about one fact, and would drop every passage for
+    # a question about the notes themselves.
+    if _STUDY_REQUEST.search(asked):
+        hits = _spread_hits(_named_notes(asked, scopes))
+        if hits:
+            return _study_answer(asked, hits)
         return _general_answer(asked)
 
     generator = RAGAnswerGenerator(
