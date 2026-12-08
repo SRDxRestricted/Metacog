@@ -28,6 +28,14 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from rag.src.llm_service import LLMConfigError, LLMRequestError, LLMResponseError
 
+from .assistant import (
+    AssistantRequest,
+    AssistantResult,
+    AssistantTopics,
+    generate as generate_assistant,
+    topics_for,
+)
+
 from .knowledge import (
     KnowledgeAnswer,
     KnowledgeDeleteResult,
@@ -536,5 +544,67 @@ def knowledge_delete_workspace(workspace: str = "") -> KnowledgeWorkspaceDeleteR
         return delete_workspace(workspace)
     except KnowledgeError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+# --------------------------------------------------------------------------- #
+# The AI learning assistant
+# --------------------------------------------------------------------------- #
+@app.get(
+    "/assistant/topics",
+    response_model=AssistantTopics,
+    responses={
+        422: {"description": "The workspace was blank"},
+        503: {"description": "No DATABASE_URL, or the database refused"},
+    },
+)
+def assistant_topics(workspace: str = "") -> AssistantTopics:
+    """The topics one workspace's notes cover.
+
+    Read from the chunks the hub indexed for that workspace, so a newly
+    uploaded note names its own topics. When the provider is unavailable the
+    note names are returned instead, which is still real content.
+    """
+    try:
+        return topics_for(workspace)
+    except KnowledgeError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except LLMConfigError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except (LLMRequestError, LLMResponseError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post(
+    "/assistant/generate",
+    response_model=AssistantResult,
+    responses={
+        422: {"description": "No notes, no passage for that topic, or a bad mode"},
+        502: {"description": "The provider failed, or replied without JSON"},
+        503: {"description": "No DATABASE_URL, no assistant key, or no embeddings"},
+    },
+)
+def assistant_generate(request: AssistantRequest) -> AssistantResult:
+    """Generate one of the four outputs from the notes that cover a topic.
+
+    The passages come from the same index the hub chat reads, so the page in
+    the citation is a page of a note the user uploaded. The provider key stays
+    on this host: the browser only ever sees the finished JSON.
+    """
+    try:
+        return generate_assistant(request)
+    except KnowledgeError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except LLMConfigError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ModuleNotFoundError as exc:
+        raise HTTPException(status_code=503, detail=_NO_EMBEDDINGS) from exc
+    except (LLMRequestError, LLMResponseError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except (RerankModelError, RerankTokenLimit) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc

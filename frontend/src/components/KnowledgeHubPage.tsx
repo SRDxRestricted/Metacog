@@ -1,12 +1,15 @@
-import { useId, useState } from "react";
+import { useCallback, useEffect, useId, useState } from "react";
 import type { ChangeEvent, FormEvent } from "react";
+import type { Note } from "../lib/workspaces";
 import {
   addNote,
   askKnowledge,
   countWords,
   createWorkspace,
   estimatePages,
+  formatBytes,
   hubGreeting,
+  listNotes,
   uploadNote,
   useChat,
   useWorkspaces,
@@ -36,8 +39,45 @@ export function KnowledgeHubPage() {
   } | null>(null);
   const noteInputId = useId();
 
-  const documents = workspaces.reduce((total, workspace) => total + workspace.documents, 0);
-  const pages = workspaces.reduce((total, workspace) => total + workspace.pages, 0);
+  // Counted from the index, not from what this browser remembers: a note
+  // deleted in a workspace must stop being counted here too, and a re-upload
+  // that replaced a note must not add a second one.
+  const [notes, setNotes] = useState<Note[] | null>(null);
+
+  const loadNotes = useCallback(async () => {
+    try {
+      setNotes(await listNotes());
+    } catch {
+      setNotes([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadNotes();
+  }, [loadNotes]);
+
+  const countsFor = (workspaceId: string) => {
+    const stored = workspaces.find((workspace) => workspace.id === workspaceId);
+
+    if (!notes) {
+      return { documents: stored?.documents ?? 0, pages: stored?.pages ?? 0 };
+    }
+
+    const mine = notes.filter((note) => note.workspace === workspaceId);
+
+    return {
+      documents: mine.length,
+      pages: mine.reduce((total, note) => total + note.pages, 0),
+    };
+  };
+
+  const documents = notes
+    ? notes.length
+    : workspaces.reduce((total, workspace) => total + workspace.documents, 0);
+  const pages = notes
+    ? notes.reduce((total, note) => total + note.pages, 0)
+    : workspaces.reduce((total, workspace) => total + workspace.pages, 0);
+  const bytes = notes ? notes.reduce((total, note) => total + note.bytes, 0) : 0;
   const chat = useChat("hub", hubGreeting(workspaces), (question) => askKnowledge(question));
 
   const lead = workspaces[0];
@@ -125,6 +165,7 @@ export function KnowledgeHubPage() {
         pages: saved.pages,
       });
       closeUpload();
+      void loadNotes();
     } catch (error) {
       setNoteError(
         error instanceof Error
@@ -192,6 +233,7 @@ export function KnowledgeHubPage() {
                     </span>
                     <span>{documents} documents</span>
                     <span>{pages} pages</span>
+                    {notes && notes.length > 0 ? <span>{formatBytes(bytes)}</span> : null}
                   </div>
                 </Reveal>
               </div>
@@ -454,7 +496,8 @@ export function KnowledgeHubPage() {
 
                     <span className="min-w-0">
                       <span className="block font-mono text-[9px] uppercase tracking-[0.26em] text-taupe">
-                        {workspace.code} · {workspace.documents} documents · {workspace.pages} pages
+                        {workspace.code} · {countsFor(workspace.id).documents} documents ·{" "}
+                        {countsFor(workspace.id).pages} pages
                       </span>
                       <span className="mt-2 block font-display text-2xl leading-tight text-bone">
                         {workspace.title}

@@ -238,10 +238,16 @@ export function formatBytes(bytes: number) {
   return `${mb < 10 ? mb.toFixed(1) : Math.round(mb)} MB`;
 }
 
-/** The notes one workspace holds, with the space each one occupies. */
-export async function listNotes(workspaceId: string): Promise<Note[]> {
-  const query = new URLSearchParams({ workspace: workspaceId });
-  const response = await fetch(`${API_URL}/knowledge/documents?${query.toString()}`);
+/**
+ * The notes one workspace holds, or every note in the hub when no workspace is
+ * given, with the space each one occupies.
+ */
+export async function listNotes(workspaceId?: string): Promise<Note[]> {
+  const query = new URLSearchParams(
+    workspaceId ? { workspace: workspaceId } : {},
+  );
+  const path = query.size > 0 ? `?${query.toString()}` : "";
+  const response = await fetch(`${API_URL}/knowledge/documents${path}`);
 
   if (!response.ok) {
     throw new Error(await readError(response));

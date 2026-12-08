@@ -1,12 +1,11 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   buildStudio,
   MODES,
-  topicsFor,
   type ModeId,
   type Studio,
 } from "../lib/assistant";
-import { generateMode } from "../lib/llm";
+import { generateMode, listTopics } from "../lib/llm";
 import { useWorkspaces } from "../lib/workspaces";
 import { AssistantOutput } from "./AssistantOutput";
 import { Nav } from "./Nav";
@@ -26,8 +25,42 @@ export function AssistantPage() {
 
   const subject =
     workspaces.find((workspace) => workspace.id === subjectId) ?? workspaces[0];
-  const topics = subject ? topicsFor(subject) : [];
   const chosen = MODES.find((entry) => entry.id === mode);
+
+  // Topics come from the subject's own notes, through the API, so a subject
+  // uploaded in the hub names its own topics.
+  const [topics, setTopics] = useState<string[]>([]);
+  const [topicsState, setTopicsState] = useState<"idle" | "loading" | "failed">(
+    "idle",
+  );
+  const topicsRun = useRef(0);
+  const subjectKey = subject ? subject.id : "";
+
+  useEffect(() => {
+    const token = ++topicsRun.current;
+
+    if (!subjectKey) {
+      setTopics([]);
+      setTopicsState("idle");
+      return;
+    }
+
+    setTopicsState("loading");
+
+    listTopics(subjectKey)
+      .then((list) => {
+        if (topicsRun.current === token) {
+          setTopics(list);
+          setTopicsState("idle");
+        }
+      })
+      .catch(() => {
+        if (topicsRun.current === token) {
+          setTopics([]);
+          setTopicsState("failed");
+        }
+      });
+  }, [subjectKey]);
 
   const close = () => {
     run.current += 1;
@@ -192,9 +225,11 @@ export function AssistantPage() {
                     </ul>
                   ) : (
                     <p className="border border-dashed border-sand/30 px-3 py-3 text-[12px] leading-relaxed text-taupe">
-                      Nothing is uploaded to this subject yet, so there are no
-                      topics to generate from. Add a document in the knowledge
-                      hub first.
+                      {topicsState === "loading"
+                        ? "Reading the notes in this subject…"
+                        : topicsState === "failed"
+                          ? "The assistant could not read this subject's topics. Check that the API is running, then reload."
+                          : "Nothing is indexed for this subject yet, so there are no topics to generate from. Add a document in the knowledge hub first."}
                     </p>
                   )}
                 </div>

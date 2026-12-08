@@ -8,40 +8,27 @@ import {
   type Studio,
 } from "./assistant";
 import type { Workspace } from "./workspaces";
+import { API_URL } from "./api";
 
 /*
-  The key never reaches the browser: vite.config.ts proxies /api/llm to the
-  provider and attaches the Authorization header on the dev/preview server.
-  If the proxy or the model is unavailable, the caller falls back to the
-  locally written draft so the page still answers.
+  The four outputs are written on the server (`app/assistant.py`): the provider
+  key stays there, and the passages — and so the citation page — come from the
+  chunks the hub already indexed for the subject. The browser sends a topic and
+  a mode and receives JSON.
+
+  `listTopics` asks the same service which topics a subject's notes cover, so a
+  newly uploaded note names its own topics instead of needing a table here.
+
+  When the API cannot answer at all, `generateMode` returns the locally written
+  draft and `remote: false`; the page shows what it has rather than an error.
 */
 
-const ENDPOINT = "/api/llm/chat/completions";
-const MODEL = "openai/gpt-oss-120b";
-
-const SYSTEM =
-  "You are Metacog's study assistant. You write only from the course material you are given, in plain academic English, with no markdown and no invented page numbers. Never invent dates, names, schools or readings the material does not give: when the brief is thin, keep every claim general and say what the passage would have to show.";
-
-const BRIEFS: Record<ModeId, string> = {
-  explanation:
-    "Write exactly three explanations of the topic: plain (about 90 words, no jargon), standard (about 130 words, in course language) and deeper (about 140 words, naming what the reading leaves open). Each stands on its own.",
-  quiz:
-    "Write exactly three multiple-choice questions on the topic, four options each, one clearly correct. answerIndex is the zero-based index of the correct option. note is one sentence explaining the answer.",
-  cards:
-    "Write exactly four flashcards. front is a prompt under twelve words; back is a full-sentence answer that would satisfy a marker.",
-  adaptation:
-    "Write exactly four rows describing how the study order adapts to the student's results. Use the labels Starting point, Retires first, Returns first, Next question. value is short (under six words); note is one or two sentences.",
-};
-
-const SCHEMAS: Record<ModeId, string> = {
-  explanation:
-    '{"depths":[{"depth":"plain","body":"..."},{"depth":"standard","body":"..."},{"depth":"deeper","body":"..."}]}',
-  quiz: '{"questions":[{"prompt":"...","options":["...","...","...","..."],"answerIndex":0,"note":"..."}]}',
-  cards: '{"cards":[{"front":"...","back":"..."}]}',
-  adaptation: '{"rows":[{"label":"...","value":"...","note":"..."}]}',
-};
-
 export type Generated = { studio: Studio; remote: boolean };
+
+type Reply = {
+  citation?: { source?: string; page?: number };
+  payload?: unknown;
+};
 
 function str(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
@@ -54,46 +41,6 @@ function items(value: unknown): Record<string, unknown>[] {
           typeof entry === "object" && entry !== null,
       )
     : [];
-}
-
-function unwrap(raw: string): unknown {
-  const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/);
-
-  return JSON.parse(fenced?.[1] ?? raw);
-}
-
-async function askModel(brief: string, signal: AbortSignal): Promise<unknown> {
-  const response = await fetch(ENDPOINT, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    signal,
-    body: JSON.stringify({
-      model: MODEL,
-      temperature: 0.4,
-      max_tokens: 1400,
-      reasoning_effort: "low",
-      response_format: { type: "json_object" },
-      messages: [
-        { role: "system", content: SYSTEM },
-        { role: "user", content: brief },
-      ],
-    }),
-  });
-
-  if (!response.ok) {
-    throw new Error(`Model request failed (${response.status})`);
-  }
-
-  const payload = (await response.json()) as {
-    choices?: { message?: { content?: string } }[];
-  };
-  const content = payload.choices?.[0]?.message?.content;
-
-  if (!content) {
-    throw new Error("The model returned nothing");
-  }
-
-  return unwrap(content);
 }
 
 function asExplanation(
@@ -219,15 +166,27 @@ function merge(base: Studio, mode: ModeId, payload: unknown): Studio | null {
   return adaptation ? { ...base, adaptation } : null;
 }
 
-function briefFor(workspace: Workspace, topic: string, mode: ModeId, page: number) {
-  return [
-    `Subject: ${workspace.title} (${workspace.code}).`,
-    `Course description: ${workspace.summary}`,
-    `Source document: ${workspace.source}, page ${page}.`,
-    `Topic: ${topic}.`,
-    BRIEFS[mode],
-    `Reply with JSON only, in exactly this shape: ${SCHEMAS[mode]}`,
-  ].join("\n");
+/** The topics one subject's notes cover, read from the index by the API. */
+export async function listTopics(
+  workspaceId: string,
+  signal?: AbortSignal,
+): Promise<string[]> {
+  const query = new URLSearchParams({ workspace: workspaceId });
+  const response = await fetch(`${API_URL}/assistant/topics?${query}`, {
+    signal,
+  });
+
+  if (!response.ok) {
+    throw new Error(`Could not read this subject's topics (${response.status})`);
+  }
+
+  const payload = (await response.json()) as { topics?: unknown };
+  const topics = Array.isArray(payload.topics) ? payload.topics : [];
+
+  return topics
+    .filter((entry): entry is string => typeof entry === "string")
+    .map((entry) => entry.trim())
+    .filter(Boolean);
 }
 
 export async function generateMode(
@@ -239,11 +198,29 @@ export async function generateMode(
   const base = buildStudio(workspace, topic);
 
   try {
-    const payload = await askModel(
-      briefFor(workspace, topic, mode, base.citation.page),
-      signal ?? new AbortController().signal,
-    );
-    const studio = merge(base, mode, payload);
+    const response = await fetch(`${API_URL}/assistant/generate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: signal ?? new AbortController().signal,
+      body: JSON.stringify({ workspace: workspace.id, topic, mode }),
+    });
+
+    if (!response.ok) {
+      throw new Error(`Model request failed (${response.status})`);
+    }
+
+    const reply = (await response.json()) as Reply;
+    const cited: Studio = {
+      ...base,
+      citation: {
+        source: reply.citation?.source || base.citation.source,
+        page:
+          typeof reply.citation?.page === "number" && reply.citation.page > 0
+            ? reply.citation.page
+            : base.citation.page,
+      },
+    };
+    const studio = merge(cited, mode, reply.payload);
 
     if (!studio) {
       throw new Error("The model replied in an unexpected shape");
