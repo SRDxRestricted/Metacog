@@ -1,42 +1,33 @@
 /**
- * Reading the interview's questions aloud, through the browser's own speech
- * synthesis. There is no audio file, no API key and no server in this path:
+ * Reading the interview's questions aloud, through the API's voice.
  *
- *     question text  ──▶  SpeechSynthesisUtterance  ──▶  the device's voice
+ * The browser's own speech synthesis is the operating system's voice, and on
+ * Windows that is the robotic Microsoft one. The interviewer is rendered by
+ * Orpheus instead, on the server, so the key stays there and every machine
+ * hears the same voice:
+ *
+ *     question line  ──▶  POST /interview/speech  ──▶  WAV  ──▶  <audio>
  *
  * It is muted until the listener turns it on, and both that choice and the
  * chosen voice are remembered, so a practice session in a shared room never
  * starts talking on its own.
  *
- * Why the voice is scored, not just picked
- * ---------------------------------------
- * The obvious choice — `speechSynthesis.getVoices()[0]`, or the voice marked
- * `default` — is the operating system's voice, and on Windows that is the
- * robotic Microsoft one. Chrome's "Google …" voices are network voices and
- * sound dramatically more human, so they are ranked first and the known
- * robotic ones are ranked last, unless the listener picks a voice by name.
- *
- * Other notes for whoever changes this
- * ------------------------------------
- * * `cancel()` before every utterance. A previous question finishing over the
- *   new one is the classic defect of this API: `speak()` queues, it does not
- *   replace.
- * * The voice list loads asynchronously. `getVoices()` is empty on the first
- *   call in Chrome and fills in later, hence `watch` — a voice chosen only
- *   once stays silent forever.
- * * `cancel()` reports itself as an error (`canceled` / `interrupted`). Those
- *   are not failures and must not reach `onError`, because the caller already
- *   reset its own state when it cancelled.
- * * Safari only speaks from a real click. The first attempt after mounting may
- *   be ignored there; the caller offers a "Play question" button, which is a
- *   gesture, so a second press works.
- * * `supported` is false in browsers without the API: the caller then hides
- *   the controls and keeps its text-only loop.
+ * Notes for whoever changes this
+ * ------------------------------
+ * * The speech model reads at most 200 characters per request, so a question
+ *   is split at sentence — then word — boundaries and played piece by piece.
+ * * `cancel()` bumps a token that every pending step checks, and stops the
+ *   element already playing. Without it the previous question keeps talking
+ *   over the next one, which is the classic defect of a spoken loop.
+ * * Object URLs are revoked when their piece ends; one per question would
+ *   otherwise be held for the life of the tab.
+ * * Playback needs a user gesture. Turning the voice on is one, which is why
+ *   the loop starts muted and the listener opts in.
  */
 
+import { API_URL } from "./api";
+
 export type SpeakOptions = {
-  rate?: number;
-  pitch?: number;
   onStart?: () => void;
   onEnd?: () => void;
   onError?: () => void;
@@ -47,293 +38,254 @@ export type VoiceChoice = {
   label: string;
 };
 
+/** The voices the speech model offers, the interviewer's own first. */
+export const VOICES: VoiceChoice[] = [
+  { name: "troy", label: "Troy · male" },
+  { name: "daniel", label: "Daniel · male" },
+  { name: "austin", label: "Austin · male" },
+  { name: "hannah", label: "Hannah · female" },
+  { name: "diana", label: "Diana · female" },
+  { name: "autumn", label: "Autumn · female" },
+];
+
 const PREFERENCE_KEY = "metacog.interview.voice";
 
 const VOICE_KEY = "metacog.interview.voiceName";
 
-const DEFAULT_RATE = 0.92;
+/** The most characters the speech model reads in one request. */
+const MAX_PIECE = 200;
 
-const DEFAULT_PITCH = 1.0;
+/** The pause between two pieces of one question, in milliseconds. */
+const PIECE_PAUSE = 220;
 
-/** Names that sound more like a person than a synthesiser. */
-const PREFERRED_VOICES =
-  /google|natural|neural|enhanced|premium|samantha|serena|daniel|karen|moira|tessa|ava|allison|siri|aria|jenny/i;
+const SPEECH_TIMEOUT = 30000;
 
-/** The operating system's stock voices, which are the robotic ones. */
-const STOCK_VOICES =
-  /microsoft\s+(david|zira|mark|hazel|george|susan|richard|linda)|espeak|compact|novelty|albert|bad news|bells|boing|bubbles|cellos|good news|jester|organ|superstar|trinoids|whisper|woody|zarvox/i;
+/** Split `text` into pieces the speech model accepts, at natural boundaries. */
+function pieces(text: string, limit = MAX_PIECE): string[] {
+  const out: string[] = [];
+  let rest = text.trim();
 
-function scoreVoice(voice: SpeechSynthesisVoice): number {
-  let score = 0;
+  while (rest.length > limit) {
+    const window = rest.slice(0, limit + 1);
+    const boundary = Math.max(
+      window.lastIndexOf(". "),
+      window.lastIndexOf("? "),
+      window.lastIndexOf("! "),
+      window.lastIndexOf("; "),
+      window.lastIndexOf(", "),
+      window.lastIndexOf(" "),
+    );
+    const cut = boundary > 0 ? boundary + 1 : limit;
 
-  if (/^en/i.test(voice.lang)) {
-    score += 4;
+    out.push(rest.slice(0, cut).trim());
+    rest = rest.slice(cut).trim();
   }
 
-  // A network voice is usually the good one; a device voice is the stock one.
-  if (!voice.localService) {
-    score += 3;
+  if (rest) {
+    out.push(rest);
   }
 
-  if (PREFERRED_VOICES.test(voice.name)) {
-    score += 6;
-  }
-
-  if (STOCK_VOICES.test(voice.name)) {
-    score -= 8;
-  }
-
-  return score;
+  return out;
 }
 
-function chooseVoice(
-  voices: SpeechSynthesisVoice[],
-  preferred: string | null,
-): SpeechSynthesisVoice | null {
-  if (preferred) {
-    const exact = voices.find((voice) => voice.name === preferred);
-
-    if (exact) {
-      return exact;
-    }
-  }
-
-  const english = voices.filter((voice) =>
-    voice.lang.toLowerCase().startsWith("en"),
-  );
-  const pool = english.length > 0 ? english : voices;
-
-  if (pool.length === 0) {
-    return null;
-  }
-
-  return [...pool].sort((a, b) => scoreVoice(b) - scoreVoice(a))[0] ?? null;
+function wait(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    window.setTimeout(resolve, ms);
+  });
 }
 
 class QuestionSpeaker {
-  private voice: SpeechSynthesisVoice | null = null;
-
   private preferred: string | null = null;
 
-  private watching = false;
+  private token = 0;
 
-  private readonly listeners = new Set<() => void>();
+  private element: HTMLAudioElement | null = null;
 
-  // Sentence queue for a more human, paced delivery.
-  private queue: string[] = [];
+  private objectUrl: string | null = null;
 
-  private queueIndex = 0;
+  /** Rendered lines, so stepping back to a question plays it instantly. */
+  private readonly cache = new Map<string, Blob>();
 
-  private queueOptions: SpeakOptions = {};
-
-  private queueToken = 0;
-
-  private pauseTimer: number | null = null;
-
-  /** Whether this browser can speak at all. */
+  /** Whether this browser can play audio at all. */
   get supported(): boolean {
-    return (
-      typeof window !== "undefined" &&
-      "speechSynthesis" in window &&
-      typeof window.SpeechSynthesisUtterance === "function"
-    );
+    return typeof window !== "undefined" && typeof window.Audio === "function";
   }
 
-  /**
-   * Start watching the voice list and call `listener` whenever it changes.
-   *
-   * The returned function stops watching.
-   */
-  watch(listener: () => void): () => void {
-    this.listeners.add(listener);
-    this.startWatching();
-
-    return () => {
-      this.listeners.delete(listener);
-    };
+  /** The voices offered, best first. There is nothing to load, so no callback. */
+  watch(_listener: () => void): () => void {
+    return () => undefined;
   }
 
-  /** The English voices this browser offers, best first. */
   voices(): VoiceChoice[] {
-    if (!this.supported) {
-      return [];
-    }
-
-    const voices = window.speechSynthesis.getVoices();
-    const english = voices.filter((voice) =>
-      voice.lang.toLowerCase().startsWith("en"),
-    );
-    const pool = english.length > 0 ? english : voices;
-
-    return [...pool]
-      .sort((a, b) => scoreVoice(b) - scoreVoice(a))
-      .map((voice) => ({
-        name: voice.name,
-        label: `${voice.name} · ${voice.localService ? "device" : "online"}`,
-      }));
+    return VOICES;
   }
 
-  /** The voice that would be used right now, or `""` when none is ready. */
+  /** The voice that would be used right now. */
   currentVoice(): string {
-    return this.voice?.name ?? "";
+    return this.preferred ?? VOICES[0]!.name;
   }
 
-  /** Use `name` from now on, or the best available one when `null`. */
+  /** Use `name` from now on, or the default one when `null`. */
   setVoice(name: string | null): void {
     this.preferred = name;
-
-    if (!this.supported) {
-      return;
-    }
-
-    this.voice = chooseVoice(window.speechSynthesis.getVoices(), name);
   }
 
-  /** Warm the voice list, without speaking. */
+  /** Nothing to warm: the voices are fixed and rendered on demand. */
   prepare(): void {
-    this.startWatching();
+    // Kept so the caller does not need to know how the voice is produced.
   }
 
   /**
    * Speak `text` from the start, replacing anything already speaking.
    *
-   * Returns `false` when nothing could be spoken (no support, or empty text),
-   * in which case no callback fires.
+   * Returns `false` when there is nothing to say, in which case no callback
+   * fires.
    */
   speak(text: string, options: SpeakOptions = {}): boolean {
-    if (!this.supported) {
-      return false;
-    }
-
     const value = text.trim();
 
     if (!value) {
       return false;
     }
 
-    // Split into sentences so the voice pauses between them, which sounds
-    // more like a person than one long, unbroken utterance.
-    const sentences = value
-      .split(/(?<=[.!?])\s+/)
-      .map((part) => part.trim())
-      .filter(Boolean);
-
-    const parts = sentences.length > 0 ? sentences : [value];
-
     this.cancel();
 
-    const synth = window.speechSynthesis;
+    const token = this.token;
 
-    if (!this.voice) {
-      this.voice = chooseVoice(synth.getVoices(), this.preferred);
-    }
-
-    this.queue = parts;
-    this.queueIndex = 0;
-    this.queueOptions = options;
-    this.queueToken += 1;
-    const token = this.queueToken;
-
-    const speakNext = () => {
-      if (token !== this.queueToken) {
-        return;
-      }
-
-      if (this.queueIndex >= this.queue.length) {
-        this.queueOptions.onEnd?.();
-        return;
-      }
-
-      const part = this.queue[this.queueIndex]!;
-      this.queueIndex += 1;
-
-      const utterance = new SpeechSynthesisUtterance(part);
-
-      if (this.voice) {
-        utterance.voice = this.voice;
-        utterance.lang = this.voice.lang;
-      }
-
-      utterance.rate = this.queueOptions.rate ?? DEFAULT_RATE;
-      utterance.pitch = this.queueOptions.pitch ?? DEFAULT_PITCH;
-      utterance.volume = 1;
-
-      if (this.queueIndex === 1) {
-        utterance.onstart = () => this.queueOptions.onStart?.();
-      }
-
-      utterance.onend = () => {
-        if (token !== this.queueToken) {
-          return;
-        }
-
-        if (this.queueIndex < this.queue.length) {
-          // A short, natural pause between sentences.
-          this.pauseTimer = window.setTimeout(speakNext, 260);
-        } else {
-          this.queueOptions.onEnd?.();
-        }
-      };
-
-      utterance.onerror = (event: SpeechSynthesisErrorEvent) => {
-        if (event.error === "canceled" || event.error === "interrupted") {
-          return;
-        }
-
-        this.queueOptions.onError?.();
-      };
-
-      synth.speak(utterance);
-    };
-
-    speakNext();
+    void this.play(pieces(value), token, options);
 
     return true;
   }
 
   /** Stop whatever is speaking; safe to call when nothing is. */
   cancel(): void {
-    if (!this.supported) {
-      return;
+    this.token += 1;
+
+    const element = this.element;
+
+    this.element = null;
+
+    if (element) {
+      element.pause();
+      element.removeAttribute("src");
     }
 
-    this.queueToken += 1;
-    this.queue = [];
-    this.queueIndex = 0;
-
-    if (this.pauseTimer !== null) {
-      window.clearTimeout(this.pauseTimer);
-      this.pauseTimer = null;
+    if (this.objectUrl) {
+      URL.revokeObjectURL(this.objectUrl);
+      this.objectUrl = null;
     }
-
-    window.speechSynthesis.cancel();
   }
 
-  private startWatching(): void {
-    if (!this.supported || this.watching) {
+  /** Fetch one piece, from memory when it was rendered before. */
+  private async render(piece: string, voice: string): Promise<Blob> {
+    const key = `${voice}:${piece}`;
+    const remembered = this.cache.get(key);
+
+    if (remembered) {
+      return remembered;
+    }
+
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), SPEECH_TIMEOUT);
+
+    try {
+      const response = await fetch(`${API_URL}/interview/speech`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: piece, voice }),
+        signal: controller.signal,
+      });
+
+      if (!response.ok) {
+        throw new Error(`speech failed: ${response.status}`);
+      }
+
+      const blob = await response.blob();
+
+      if (blob.size === 0) {
+        throw new Error("speech returned no audio");
+      }
+
+      this.cache.set(key, blob);
+
+      return blob;
+    } finally {
+      window.clearTimeout(timer);
+    }
+  }
+
+  /** Play one rendered piece, resolving when it ends. */
+  private async playPiece(blob: Blob, token: number): Promise<void> {
+    if (token !== this.token) {
       return;
     }
 
-    this.watching = true;
+    const url = URL.createObjectURL(blob);
+    const element = new Audio(url);
 
-    const synth = window.speechSynthesis;
-    const emit = () => {
-      const available = synth.getVoices();
+    element.preload = "auto";
+    this.element = element;
+    this.objectUrl = url;
 
-      // Keep the voice that is already speaking so the interview does not
-      // switch voices mid-session when the browser finishes loading its list.
-      if (this.voice && available.some((voice) => voice.name === this.voice!.name)) {
-        this.listeners.forEach((listener) => listener());
-        return;
+    await new Promise<void>((resolve, reject) => {
+      element.onended = () => resolve();
+      element.onerror = () => reject(new Error("the audio could not be played"));
+
+      void element.play().catch(reject);
+    });
+
+    if (this.objectUrl === url) {
+      URL.revokeObjectURL(url);
+      this.objectUrl = null;
+    }
+
+    if (this.element === element) {
+      this.element = null;
+    }
+  }
+
+  private async play(
+    list: string[],
+    token: number,
+    options: SpeakOptions,
+  ): Promise<void> {
+    const voice = this.currentVoice();
+
+    try {
+      for (const [position, piece] of list.entries()) {
+        if (token !== this.token) {
+          return;
+        }
+
+        const blob = await this.render(piece, voice);
+
+        if (token !== this.token) {
+          return;
+        }
+
+        if (position === 0) {
+          options.onStart?.();
+        }
+
+        await this.playPiece(blob, token);
+
+        if (token !== this.token) {
+          return;
+        }
+
+        if (position < list.length - 1) {
+          await wait(PIECE_PAUSE);
+        }
       }
 
-      this.voice = chooseVoice(available, this.preferred);
-
-      this.listeners.forEach((listener) => listener());
-    };
-
-    synth.addEventListener("voiceschanged", emit);
-    emit();
+      if (token === this.token) {
+        options.onEnd?.();
+      }
+    } catch {
+      if (token === this.token) {
+        options.onError?.();
+      }
+    }
   }
 }
 
@@ -358,7 +310,7 @@ export function writeVoicePreference(enabled: boolean): void {
   }
 }
 
-/** The voice the listener chose by name, or `null` for the best available. */
+/** The voice the listener chose by name, or `null` for the default one. */
 export function readVoiceName(): string | null {
   try {
     return window.localStorage.getItem(VOICE_KEY) || null;
@@ -367,7 +319,7 @@ export function readVoiceName(): string | null {
   }
 }
 
-/** Remember the chosen voice; `null` returns to the best available one. */
+/** Remember the chosen voice; `null` returns to the default one. */
 export function writeVoiceName(name: string | null): void {
   try {
     if (name) {

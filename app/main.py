@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import os
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 
 from rag.src.llm_service import LLMConfigError, LLMRequestError, LLMResponseError
@@ -94,6 +94,12 @@ from .transcription import (
     TranscriptionConfigError,
     TranscriptionError,
     transcribe_answer,
+)
+from .voice import (
+    SpeechConfigError,
+    SpeechError,
+    SpeechRequest,
+    speak,
 )
 
 __all__ = ["app"]
@@ -243,6 +249,37 @@ async def interview_resume(request: Request, filename: str = "") -> ResumeReadin
         return read_resume(data, filename=filename)
     except ResumeReadError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post(
+    "/interview/speech",
+    responses={
+        200: {"content": {"audio/wav": {}}, "description": "The line, read aloud"},
+        422: {"description": "The line is blank or longer than the model reads"},
+        502: {"description": "The speech model failed or returned no audio"},
+        503: {"description": "No interview API key is configured"},
+    },
+)
+def interview_speech(request: SpeechRequest) -> Response:
+    """Read one line of the interview aloud, as WAV audio.
+
+    The speech model reads at most 200 characters per request, so the browser
+    sends a question as pieces and plays them in order. The key never leaves
+    the server; the same line in the same voice is rendered once and then
+    served from memory.
+    """
+    try:
+        audio = speak(request.text, request.voice)
+    except SpeechConfigError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except SpeechError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    return Response(
+        content=audio,
+        media_type="audio/wav",
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @app.post(
