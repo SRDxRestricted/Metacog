@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { saveCards } from "../lib/cards";
 import { DEPTHS, MODES, type Depth, type ModeId, type Studio } from "../lib/assistant";
 import { Reveal, Shell } from "./primitives";
 
@@ -221,6 +222,19 @@ function Quiz({
 
 function Cards({ studio }: { studio: Studio }) {
   const [flipped, setFlipped] = useState<Record<string, boolean>>({});
+  const [saved, setSaved] = useState(false);
+
+  function handleSave() {
+    saveCards(
+      studio.cards.map((card) => ({
+        front: card.front,
+        back: card.back,
+        source: card.citation.source,
+        page: card.citation.page,
+      })),
+    );
+    setSaved(true);
+  }
 
   return (
     <section aria-labelledby="cards-heading">
@@ -260,6 +274,22 @@ function Cards({ studio }: { studio: Studio }) {
           );
         })}
       </ul>
+
+      <div className="mt-6 flex items-center gap-4">
+        <button
+          type="button"
+          onClick={handleSave}
+          className="inline-flex items-center gap-3 bg-cream px-5 py-3 font-mono text-[10px] uppercase tracking-[0.24em] text-ink transition-colors duration-300 hover:bg-linen"
+        >
+          Save for review
+          <span aria-hidden="true">→</span>
+        </button>
+        {saved ? (
+          <span className="font-mono text-[9px] uppercase tracking-[0.22em] text-taupe">
+            Saved · open Review to practise
+          </span>
+        ) : null}
+      </div>
     </section>
   );
 }

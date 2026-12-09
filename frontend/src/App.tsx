@@ -13,6 +13,7 @@ import { KnowledgeHubPage } from "./components/KnowledgeHubPage";
 import { LearningAssistant } from "./components/LearningAssistant";
 import { Nav } from "./components/Nav";
 import { Problem } from "./components/Problem";
+import { ReviewPage } from "./components/ReviewPage";
 import { SkillIntelligence } from "./components/SkillIntelligence";
 import { SkillsPage } from "./components/SkillsPage";
 import { WorkspaceChat } from "./components/WorkspaceChat";
@@ -26,7 +27,8 @@ type Route =
   | { page: "workspace"; workspaceId: string }
   | { page: "studio" }
   | { page: "assistant" }
-  | { page: "skills" };
+  | { page: "skills" }
+  | { page: "review" };
 
 /** Every page except the landing page and the auth page needs a session. */
 const PROTECTED: Route["page"][] = [
@@ -68,6 +70,10 @@ function parseRoute(hash: string): Route {
 
   if (hash === "#/skills" || hash === "#/skills/") {
     return { page: "skills" };
+  }
+
+  if (hash === "#/review" || hash === "#/review/") {
+    return { page: "review" };
   }
 
   const workspace = hash.match(/^#\/knowledge\/([^/?#]+)/);
@@ -182,6 +188,10 @@ export default function App() {
 
   if (route.page === "skills") {
     return <SkillsPage />;
+  }
+
+  if (route.page === "review") {
+    return <ReviewPage />;
   }
 
   return (

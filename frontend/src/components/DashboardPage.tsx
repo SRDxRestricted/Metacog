@@ -33,6 +33,11 @@ const MODULES = [
     href: "#/skills",
     blurb: "The ratings you have earned and the next step for each one.",
   },
+  {
+    title: "Card review",
+    href: "#/review",
+    blurb: "Spaced repetition for the cards you saved from the assistant.",
+  },
 ];
 
 export function DashboardPage() {
