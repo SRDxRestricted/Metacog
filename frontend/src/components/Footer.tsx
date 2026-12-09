@@ -1,9 +1,9 @@
 import { Shell } from "./primitives";
 
 const PRODUCT_LINKS = [
-  { label: "Knowledge Hub", href: "#knowledge" },
-  { label: "Learning Assistant", href: "#assistant" },
-  { label: "Interview Studio", href: "#interview" },
+  { label: "Knowledge Hub", href: "#/knowledge" },
+  { label: "Learning Assistant", href: "#/assistant" },
+  { label: "Interview Studio", href: "#/interview" },
   { label: "Skill Intelligence", href: "#/skills" },
 ];
 

@@ -37,7 +37,7 @@ export const MODES: {
     index: "04",
     title: "Adaptation",
     verb: "Generate adaptation",
-    body: "The missed card returns before anything new.",
+    body: "A suggested study order, from the passage.",
   },
 ];
 
@@ -84,12 +84,6 @@ export type Studio = {
 };
 
 const TOPICS: Record<string, string[]> = {
-  "historiography-of-empire": [
-    "Periodization",
-    "The imperial archive",
-    "Whig history",
-    "Postcolonial readings",
-  ],
   "constitutional-law": ["Executive power", "Judicial deference", "Standing and review"],
   "cognitive-neuroscience": ["Encoding", "Consolidation", "Retrieval"],
   "statistics-for-decisions": [
@@ -258,22 +252,22 @@ export function buildStudio(subject: Workspace, topic: string): Studio {
     {
       label: "Starting point",
       value: "Recall, not argument",
-      note: `First pass on ${topic}: say the claim in your own words. Miss it and the same card returns unchanged.`,
+      note: `First pass on ${topic}: say the claim in your own words.`,
     },
     {
       label: "Retires first",
       value: `${topic} · recall`,
-      note: "Two correct answers in a row and this question leaves the rotation.",
+      note: "Start with the recall step; it is the one most often skipped.",
     },
     {
       label: "Returns first",
       value: `${topic} · the qualification`,
-      note: "The step most notes drop, so the missed card comes back before anything new is added.",
+      note: "The qualification is the step most notes drop, so revisit it before adding new material.",
     },
     {
       label: "Next question",
       value: "One level deeper",
-      note: `Every result moves the next ${topic} question; nothing is scored, and nothing leaves this device.`,
+      note: `Then take the next ${topic} question one level deeper. Nothing is scored.`,
     },
   ];
 

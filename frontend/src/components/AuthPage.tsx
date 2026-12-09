@@ -555,8 +555,8 @@ export function AuthPage() {
           </h1>
           <p className="text-pretty text-[14px] leading-[22px] text-slate">
             {mode === "signup"
-              ? "Create your Knowledge Hub and Career Roadmap."
-              : "Access your Knowledge Hub and Career Roadmap."}
+              ? "Create your Knowledge Hub."
+              : "Access your Knowledge Hub."}
           </p>
         </header>
 

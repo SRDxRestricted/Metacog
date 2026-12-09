@@ -271,7 +271,7 @@ function Adaptation({ studio }: { studio: Studio }) {
         id="adaptation-heading"
         className="font-display text-2xl leading-tight text-bone"
       >
-        The order it comes back in
+        A suggested study order
       </h2>
 
       <dl className="mt-5 border-t border-sand/25">
@@ -296,9 +296,8 @@ function Adaptation({ studio }: { studio: Studio }) {
       </dl>
 
       <p className="mt-6 max-w-[58ch] text-[12.5px] leading-relaxed text-taupe">
-        The missed card returns before anything new is added; two correct
-        answers in a row retire a question. Nothing is scored, and this order
-        belongs to {studio.topic}.
+        These are suggestions drawn from the passage, not a measured schedule.
+        Nothing is scored, and the order belongs to {studio.topic}.
       </p>
     </section>
   );

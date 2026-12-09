@@ -114,10 +114,11 @@ _BRIEFS: dict[str, str] = {
         "back is one sentence that would satisfy a marker."
     ),
     "adaptation": (
-        "Write exactly four rows describing how the study order adapts to the "
-        "student's results. Use the labels Starting point, Retires first, "
-        "Returns first, Next question. value is short (under six words); note "
-        "is one or two sentences."
+        "Write exactly four rows suggesting a study order for the topic. Use "
+        "the labels Starting point, Retires first, Returns first, Next "
+        "question. value is short (under six words); note is one or two "
+        "sentences. Do not claim the order adapts to scored results: it is a "
+        "suggestion from the passage."
     ),
 }
 

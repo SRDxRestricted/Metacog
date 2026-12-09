@@ -25,6 +25,14 @@ export type ChatMessage = {
 };
 
 const WORKSPACES_KEY = "metacog.workspaces.v2";
+
+// The v1 key held a sample subject ("Historiography of Empire") that this app
+// never reads or migrates. Clear it once so it stops lingering in browsers.
+try {
+  window.localStorage.removeItem("metacog.workspaces.v1");
+} catch {
+  // Storage can be unavailable; nothing to do.
+}
 const CHATS_KEY = "metacog.chats.v2";
 
 function uniqueId() {
