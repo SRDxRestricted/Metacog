@@ -93,6 +93,7 @@ from .interview_store import (
     list_sessions,
 )
 from .skill_store import load_topics, save_topics
+from .owner import user_count
 from .resume import (
     MAX_RESUME_BYTES,
     ResumeReadError,
@@ -214,6 +215,8 @@ def health() -> dict[str, object]:
         "status": "ok",
         "llm_configured": is_configured(),
         "questions_per_interview": DEFAULT_QUESTION_COUNT,
+        "accounts": user_count(),
+        "single_tenant": True,
     }
 
 

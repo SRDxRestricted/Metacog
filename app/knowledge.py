@@ -55,11 +55,11 @@ from src.chunking import Chunk, ChunkingConfig, chunk_document  # noqa: E402
 from src.database import (  # noqa: E402
     ChunkRecord,
     DocumentRecord,
-    UserRecord,
     WorkspaceRecord,
     create_db_engine,
     session_factory,
 )
+from .owner import owner_id as _owner_id  # noqa: E402
 from src.embedding_service import embed_chunks, get_default_service  # noqa: E402
 from src.pdf_extractor import (  # noqa: E402
     PageText,
@@ -392,34 +392,6 @@ def _engine():
 #: written in the same request, so the note is retrievable once the row exists.
 _INDEXED = "indexed"
 
-
-def _owner_id(session) -> uuid.UUID:
-    """The account a hub note is filed under.
-
-    ``documents.uploaded_by`` is NOT NULL and points at ``users``, and
-    ``chunks.document_id`` points at ``documents.rag_key``, so a note cannot be
-    stored without a document, and a document cannot exist without a real
-    account. The hub carries no signed-in identity of its own, so it files
-    notes under the account this database has: exactly one, which is the person
-    running Metacog. A database with no account, or with several, is refused
-    with a sentence naming the reason rather than guessed at.
-    """
-    owners = list(
-        session.scalars(
-            select(UserRecord.id).order_by(UserRecord.created_at).limit(2)
-        )
-    )
-    if not owners:
-        raise RuntimeError(
-            "No account exists to own a hub note: sign in once so a users row "
-            "exists, then upload the note again."
-        )
-    if len(owners) > 1:
-        raise RuntimeError(
-            "This database has several accounts, so the hub cannot tell whose "
-            "note this is: it keeps no signed-in identity yet."
-        )
-    return owners[0]
 
 
 def _workspace_id(session, owner: uuid.UUID, key: str) -> uuid.UUID:

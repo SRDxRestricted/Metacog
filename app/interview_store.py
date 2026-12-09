@@ -30,11 +30,11 @@ from sqlalchemy import select  # noqa: E402
 from src.database import (  # noqa: E402
     InterviewEvaluationRecord,
     InterviewSessionRecord,
-    UserRecord,
     WorkspaceRecord,
     create_db_engine,
     session_factory,
 )
+from .owner import owner_id as _owner_id  # noqa: E402
 
 _ENGINE_LOCK = threading.Lock()
 _ENGINE = None
@@ -47,19 +47,6 @@ def _engine():
             if _ENGINE is None:
                 _ENGINE = create_db_engine()
     return _ENGINE
-
-
-def _owner_id(session) -> uuid.UUID:
-    owners = list(
-        session.scalars(
-            select(UserRecord.id).order_by(UserRecord.created_at).limit(2)
-        )
-    )
-    if not owners:
-        raise RuntimeError("No account exists to own an interview session.")
-    if len(owners) > 1:
-        raise RuntimeError("This database has several accounts.")
-    return owners[0]
 
 
 def _interview_workspace_id(session, owner: uuid.UUID) -> uuid.UUID:

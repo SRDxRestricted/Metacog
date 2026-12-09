@@ -23,11 +23,12 @@ _RAG_ROOT = Path(__file__).resolve().parent.parent / "rag"
 if str(_RAG_ROOT) not in sys.path:
     sys.path.insert(0, str(_RAG_ROOT))
 
-from sqlalchemy import DateTime, String, Text, func, select  # noqa: E402
+from sqlalchemy import DateTime, String, Text, func  # noqa: E402
 from sqlalchemy.dialects.postgresql import JSONB  # noqa: E402
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column  # noqa: E402
 
-from src.database import UserRecord, create_db_engine, session_factory  # noqa: E402
+from src.database import create_db_engine, session_factory  # noqa: E402
+from .owner import owner_id as _owner_id  # noqa: E402
 
 # Reuse rag's engine factory for DATABASE_URL handling.
 
@@ -72,19 +73,6 @@ def _ensure_table() -> None:
             return
         _Base.metadata.create_all(_engine(), tables=[SkillStateRecord.__table__])
         _INITIALISED = True
-
-
-def _owner_id(session) -> uuid.UUID:
-    owners = list(
-        session.scalars(
-            select(UserRecord.id).order_by(UserRecord.created_at).limit(2)
-        )
-    )
-    if not owners:
-        raise RuntimeError("No account exists to own a skill state.")
-    if len(owners) > 1:
-        raise RuntimeError("This database has several accounts.")
-    return owners[0]
 
 
 def load_topics() -> list[dict[str, Any]]:
