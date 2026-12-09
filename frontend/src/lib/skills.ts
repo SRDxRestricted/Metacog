@@ -8,6 +8,8 @@ export type SkillSession = {
   kind: SessionKind;
   score: number;
   date: string;
+  /** Per-question results, kept for quizzes so a missed question is visible. */
+  details?: { question: string; correct: boolean }[];
 };
 
 export type Topic = {
@@ -51,7 +53,12 @@ export function useSkillTopics() {
   return useStoredState<Topic[]>(SKILLS_KEY, []);
 }
 
-export function appendSession(topic: Topic, kind: SessionKind, score: number): Topic {
+export function appendSession(
+  topic: Topic,
+  kind: SessionKind,
+  score: number,
+  details?: { question: string; correct: boolean }[],
+): Topic {
   const clean = Math.max(0, Math.min(100, Math.round(score)));
 
   return {
@@ -63,6 +70,7 @@ export function appendSession(topic: Topic, kind: SessionKind, score: number): T
         kind,
         score: clean,
         date: new Date().toISOString().slice(0, 10),
+        details,
       },
     ],
   };
@@ -80,7 +88,12 @@ export type InterviewScore = { focus: string; score: number };
  */
 export function recordQuiz(
   topics: Topic[],
-  result: { name: string; subject: string; score: number },
+  result: {
+    name: string;
+    subject: string;
+    score: number;
+    details?: { question: string; correct: boolean }[];
+  },
 ): Topic[] {
   const key = normaliseLabel(result.name);
 
@@ -96,7 +109,7 @@ export function recordQuiz(
 
     return [
       ...topics.slice(0, found),
-      appendSession(topic, "quiz", value),
+      appendSession(topic, "quiz", value, result.details),
       ...topics.slice(found + 1),
     ];
   }
@@ -118,6 +131,7 @@ export function recordQuiz(
           kind: "quiz",
           score: value,
           date: new Date().toISOString().slice(0, 10),
+          details: result.details,
         },
       ],
     },

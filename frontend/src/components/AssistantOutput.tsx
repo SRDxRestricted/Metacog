@@ -9,7 +9,11 @@ type Props = {
   loading: boolean;
   onClose: () => void;
   /** Called once, when the last quiz question is answered. */
-  onQuizScore?: (correct: number, answered: number) => void;
+  onQuizScore?: (
+    correct: number,
+    answered: number,
+    details: { question: string; correct: boolean }[],
+  ) => void;
 };
 
 function Loading({ entry, topic }: { entry: string; topic: string }) {
@@ -87,7 +91,11 @@ function Quiz({
   onScore,
 }: {
   studio: Studio;
-  onScore?: (correct: number, answered: number) => void;
+  onScore?: (
+    correct: number,
+    answered: number,
+    details: { question: string; correct: boolean }[],
+  ) => void;
 }) {
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const answered = studio.quiz.filter((question) => answers[question.id]).length;
@@ -111,7 +119,11 @@ function Quiz({
     }
 
     reported.current = fingerprint;
-    onScore?.(correct, answered);
+    const details = studio.quiz.map((question) => ({
+      question: question.prompt,
+      correct: answers[question.id] === question.answer,
+    }));
+    onScore?.(correct, answered, details);
   }, [answered, correct, onScore, studio]);
 
   return (

@@ -86,6 +86,13 @@ from .report import (
     ReportError,
     generate_report,
 )
+from .interview_store import (
+    complete_session,
+    create_session,
+    get_session,
+    list_sessions,
+)
+from .skill_store import load_topics, save_topics
 from .resume import (
     MAX_RESUME_BYTES,
     ResumeReadError,
@@ -194,7 +201,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=_origins(),
     allow_origin_regex=_origin_regex(),
-    allow_methods=["GET", "POST"],
+    allow_methods=["GET", "POST", "PUT"],
     allow_headers=["Content-Type"],
     max_age=600,
 )
@@ -386,6 +393,94 @@ def interview_report(request: InterviewReportRequest) -> InterviewReport:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except (LLMRequestError, LLMResponseError, ReportError) as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+
+# --------------------------------------------------------------------------- #
+# Interview history (persisted sessions)
+# --------------------------------------------------------------------------- #
+
+from pydantic import BaseModel as _BaseModel
+
+
+class _SessionCreate(_BaseModel):
+    title: str
+    role: str | None = None
+    difficulty: str | None = None
+
+
+class _SessionComplete(_BaseModel):
+    report: dict
+
+
+@app.post("/interview/sessions")
+def interview_session_create(request: _SessionCreate) -> dict:
+    """Create a persisted interview session and return its id."""
+    try:
+        session_id = create_session(
+            title=request.title,
+            role=request.role,
+            difficulty=request.difficulty,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return {"id": session_id}
+
+
+@app.post("/interview/sessions/{session_id}/complete")
+def interview_session_complete(session_id: str, request: _SessionComplete) -> dict:
+    """Store the finished report against the session and mark it completed."""
+    try:
+        complete_session(session_id, request.report)
+    except (RuntimeError, ValueError) as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"ok": True}
+
+
+@app.get("/interview/sessions")
+def interview_sessions_list() -> list[dict]:
+    """List the user's persisted interview sessions, newest first."""
+    try:
+        return list_sessions()
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.get("/interview/sessions/{session_id}")
+def interview_session_get(session_id: str) -> dict:
+    """Read one persisted session, including its stored report."""
+    try:
+        result = get_session(session_id)
+    except (RuntimeError, ValueError) as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if result is None:
+        raise HTTPException(status_code=404, detail="That interview does not exist.")
+    return result
+
+
+
+
+# --------------------------------------------------------------------------- #
+# Skill intelligence (persisted state)
+# --------------------------------------------------------------------------- #
+
+@app.get("/skills")
+def skills_get() -> list[dict]:
+    """Read the persisted skill topics for the current user."""
+    try:
+        return load_topics()
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.put("/skills")
+def skills_put(topics: list[dict]) -> dict:
+    """Replace the persisted skill topics with the ones sent."""
+    try:
+        save_topics(topics)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return {"ok": True}
 
 
 @app.post(

@@ -112,6 +112,31 @@ export default function App() {
   useEffect(() => {
     if (route.page !== "home") {
       window.scrollTo(0, 0);
+      return;
+    }
+
+    // Section anchors (e.g. #problem) only exist on the home page. When such a
+    // link is followed from another page, the route becomes "home" and we still
+    // have to scroll to that section ourselves.
+    if (hash.startsWith("#") && !hash.startsWith("#/")) {
+      const target = hash.slice(1);
+
+      if (!target) {
+        return;
+      }
+
+      const scroll = () => {
+        const element = document.getElementById(target);
+
+        if (element) {
+          element.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+      };
+
+      scroll();
+      const timer = window.setTimeout(scroll, 120);
+
+      return () => window.clearTimeout(timer);
     }
   }, [route.page, hash]);
 

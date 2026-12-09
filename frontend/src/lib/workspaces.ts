@@ -61,9 +61,64 @@ function useStoredState<T>(key: string, initial: T): [T, Dispatch<SetStateAction
   return [value, setValue];
 }
 
+/**
+ * The workspace keys that appear in the indexed notes but not in the browser's
+ * subject list. These are subjects whose notes survived (in Postgres) but whose
+ * title and code this browser has lost, so they can be restored as subjects.
+ */
+export function missingWorkspaceKeys(notes: Note[], workspaces: Workspace[]): string[] {
+  const existing = new Set(workspaces.map((workspace) => workspace.id));
+  const keys = new Set<string>();
+
+  for (const note of notes) {
+    if (note.workspace) {
+      keys.add(note.workspace);
+    }
+  }
+
+  return [...keys].filter((key) => !existing.has(key));
+}
+
+/** Turn a stored workspace key back into a readable subject title. */
+export function workspaceKeyTitle(key: string) {
+  const tokens = key.split("-").filter(Boolean);
+
+  // The key ends in a short random suffix added when the subject was created;
+  // drop it when there is at least one real word before it.
+  if (tokens.length > 1) {
+    const last = tokens[tokens.length - 1];
+
+    if (last.length >= 4 && last.length <= 6 && /^[a-z0-9]+$/.test(last)) {
+      tokens.pop();
+    }
+  }
+
+  const words = tokens.map((token) => token.charAt(0).toUpperCase() + token.slice(1));
+
+  return words.join(" ") || key;
+}
+
+/** Build a subject from an index key, for restoring a lost subject list. */
 export function useWorkspaces() {
   return useStoredState<Workspace[]>(WORKSPACES_KEY, []);
 }
+
+export function createWorkspaceFromKey(key: string): Workspace {
+  const title = workspaceKeyTitle(key);
+  const code = title.replace(/\s+/g, "").toUpperCase().slice(0, 12) || key.toUpperCase();
+
+  return {
+    id: key,
+    title,
+    code,
+    summary: "Restored from your indexed notes.",
+    documents: 0,
+    pages: 0,
+    opened: "Restored from index",
+    source: "restored from index",
+  };
+}
+
 
 /**
  * Write the workspace list now, rather than on the next effect.

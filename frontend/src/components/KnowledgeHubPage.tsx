@@ -6,10 +6,12 @@ import {
   askKnowledge,
   countWords,
   createWorkspace,
+  createWorkspaceFromKey,
   estimatePages,
   formatBytes,
   hubGreeting,
   listNotes,
+  missingWorkspaceKeys,
   uploadNote,
   useChat,
   useWorkspaces,
@@ -43,13 +45,56 @@ export function KnowledgeHubPage() {
   // deleted in a workspace must stop being counted here too, and a re-upload
   // that replaced a note must not add a second one.
   const [notes, setNotes] = useState<Note[] | null>(null);
+  const [restored, setRestored] = useState(0);
 
   const loadNotes = useCallback(async () => {
+    let found: Note[] = [];
+
     try {
-      setNotes(await listNotes());
+      found = await listNotes();
     } catch {
-      setNotes([]);
+      found = [];
     }
+
+    setNotes(found);
+
+    // Subjects live in this browser, but their notes live in the database. When
+    // a note's subject is missing here (cleared storage, another device),
+    // restore it from the index so the note stays reachable and deletable.
+    setWorkspaces((current) => {
+      const missing = missingWorkspaceKeys(found, current);
+
+      if (missing.length === 0) {
+        // Keep stored counts in step with the index for subjects that were
+        // restored earlier, so the greeting and cards agree with the notes.
+        return current.map((workspace) => {
+          const mine = found.filter((note) => note.workspace === workspace.id);
+
+          if (mine.length === 0) {
+            return workspace;
+          }
+
+          return {
+            ...workspace,
+            documents: mine.length,
+            pages: mine.reduce((total, note) => total + note.pages, 0),
+          };
+        });
+      }
+
+      setRestored((value) => value + missing.length);
+
+      return [
+        ...current,
+        ...missing.map((key) => {
+          const workspace = createWorkspaceFromKey(key);
+          const mine = found.filter((note) => note.workspace === key);
+          workspace.documents = mine.length;
+          workspace.pages = mine.reduce((total, note) => total + note.pages, 0);
+          return workspace;
+        }),
+      ];
+    });
   }, []);
 
   useEffect(() => {
@@ -81,11 +126,14 @@ export function KnowledgeHubPage() {
   const chat = useChat("hub", hubGreeting(workspaces), (question) => askKnowledge(question));
 
   const lead = workspaces[0];
-  const suggestions = [
-    "Where do my workspaces overlap?",
-    lead ? `Summarise what I last read in ${lead.title}` : "Summarise what I last uploaded",
-    "Where do my sources disagree?",
-  ];
+  const suggestions =
+    workspaces.length === 0
+      ? []
+      : [
+          "Where do my workspaces overlap?",
+          lead ? `Summarise what I last read in ${lead.title}` : "Summarise what I last uploaded",
+          "Where do my sources disagree?",
+        ];
 
   const noteWords = countWords(noteText);
   const notePages = estimatePages(noteWords);
@@ -264,6 +312,14 @@ export function KnowledgeHubPage() {
 
                 <button
                   type="button"
+                  onClick={() => void loadNotes()}
+                  className="group flex items-center gap-2 border border-sand/40 px-4 py-2.5 font-mono text-[10px] uppercase tracking-[0.24em] text-cream transition-colors duration-300 hover:border-cream/70 hover:bg-cream/10"
+                >
+                  Sync from index
+                </button>
+
+                <button
+                  type="button"
                   onClick={openForm}
                   aria-expanded={adding}
                   className="group flex items-center gap-2 border border-sand/40 px-4 py-2.5 font-mono text-[10px] uppercase tracking-[0.24em] text-cream transition-colors duration-300 hover:border-cream/70 hover:bg-cream/10"
@@ -286,6 +342,12 @@ export function KnowledgeHubPage() {
                 >
                   Open workspace →
                 </a>
+              </p>
+            ) : null}
+
+            {restored > 0 ? (
+              <p className="mt-4 border-l border-sand/50 pl-4 font-mono text-[10px] uppercase tracking-[0.22em] text-taupe">
+                Restored {restored} subject{restored === 1 ? "" : "s"} from the index — open each to read or delete its notes.
               </p>
             ) : null}
 

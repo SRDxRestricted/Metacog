@@ -25,7 +25,15 @@ import { AnswerRecorder, recordingSupported } from "../lib/recorder";
 import { requestTranscription } from "../lib/transcribe";
 import { requestFollowup } from "../lib/followup";
 import { requestReport, type InterviewReport } from "../lib/report";
+import {
+  completeInterviewSession,
+  createInterviewSession,
+  getInterviewSession,
+  listInterviewSessions,
+  type SavedInterview,
+} from "../lib/interviewHistory";
 import { recordInterview, useSkillTopics } from "../lib/skills";
+import { saveSkillTopics } from "../lib/skillSync";
 import {
   readVoiceName,
   readVoicePreference,
@@ -111,6 +119,9 @@ export function InterviewStudioPage() {
   const [feedback, setFeedback] = useState<Record<string, Evaluation>>({});
   const [report, setReport] = useState<InterviewReport | null>(null);
   const [reporting, setReporting] = useState(false);
+  const [sessionId, setSessionId] = useState<string | null>(null);
+  const [savedSessions, setSavedSessions] = useState<SavedInterview[]>([]);
+  const [openingSession, setOpeningSession] = useState(false);
   const [reportFailed, setReportFailed] = useState(false);
   const [apiDown, setApiDown] = useState(false);
   const [skillTopics, setSkillTopics] = useSkillTopics();
@@ -125,6 +136,20 @@ export function InterviewStudioPage() {
     void apiReachable().then((reachable) => {
       if (current) {
         setApiDown(!reachable);
+      }
+    });
+
+    return () => {
+      current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let current = true;
+
+    void listInterviewSessions().then((sessions) => {
+      if (current) {
+        setSavedSessions(sessions);
       }
     });
 
@@ -233,7 +258,21 @@ export function InterviewStudioPage() {
     setReport(null);
     setReportFailed(false);
     setSaved([]);
+    setSessionId(null);
     setBuilding(false);
+
+    // Persist the session so the report survives a reload. The id is kept for
+    // the completion call; a failure here leaves the interview running in
+    // memory, so nothing is lost.
+    void createInterviewSession({
+      title: (parts.length ? parts.join(" · ") : "Interview").slice(0, 255),
+      role: next.role,
+      difficulty: null,
+    }).then((id) => {
+      if (id) {
+        setSessionId(id);
+      }
+    });
     window.scrollTo(0, 0);
   };
 
@@ -281,7 +320,14 @@ export function InterviewStudioPage() {
       savedReport.current = result;
       const outcome = recordInterview(skillTopics, result.questions, focus?.subject ?? null);
       setSkillTopics(outcome.topics);
+      void saveSkillTopics(outcome.topics);
       setSaved(outcome.recorded);
+    }
+
+    if (sessionId) {
+      void completeInterviewSession(sessionId, result).then(() => {
+        void listInterviewSessions().then(setSavedSessions);
+      });
     }
 
     window.scrollTo(0, 0);
@@ -670,6 +716,67 @@ export function InterviewStudioPage() {
                     Pick what fits your time. About three and a half minutes an answer, and the
                     whole interview is read once at the end.
                   </p>
+
+                  {savedSessions.length > 0 ? (
+                    <div className="mt-7 border-t border-sand/25 pt-7">
+                      <p className="font-mono text-[10px] uppercase tracking-[0.28em] text-sand">
+                        Past interviews
+                      </p>
+                      <ul className="mt-3 space-y-2">
+                        {savedSessions.map((session) => (
+                          <li key={session.id}>
+                            <button
+                              type="button"
+                              disabled={openingSession}
+                              onClick={() => {
+                                setOpeningSession(true);
+                                void getInterviewSession(session.id).then((result) => {
+                                  setOpeningSession(false);
+                                  if (!result || !result.report) {
+                                    return;
+                                  }
+                                  const report = result.report as InterviewReport;
+                                  setReport(report);
+                                  setFocus({
+                                    resume: null,
+                                    role: session.role,
+                                    subject: null,
+                                  });
+                                  setQuestions(
+                                    report.questions.map((row, index) => ({
+                                      id: `saved-${session.id}-${index}`,
+                                      focus: row.focus,
+                                      text: row.focus,
+                                      followup: false,
+                                    })),
+                                  );
+                                  setAnswers({});
+                                  setFeedback({});
+                                  setSaved([]);
+                                  setSessionId(session.id);
+                                  window.scrollTo(0, 0);
+                                });
+                              }}
+                              className="flex w-full items-center justify-between gap-4 border border-sand/20 px-4 py-3 text-left transition-colors duration-300 hover:border-sand/50 hover:bg-cream/[0.05] disabled:opacity-50"
+                            >
+                              <span className="min-w-0">
+                                <span className="block font-mono text-[9px] uppercase tracking-[0.24em] text-taupe">
+                                  {new Date(session.created_at).toLocaleDateString()} ·{" "}
+                                  {session.status}
+                                </span>
+                                <span className="mt-1 block truncate font-display text-lg leading-tight text-bone">
+                                  {session.title}
+                                </span>
+                              </span>
+                              <span className="font-mono text-[10px] tracking-[0.2em] text-cream">
+                                {session.score !== null ? `${Math.round(session.score)}` : "—"}
+                              </span>
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ) : null}
                 </div>
 
                 <div className="mt-7 flex flex-wrap items-center gap-5 border-t border-sand/25 pt-7">

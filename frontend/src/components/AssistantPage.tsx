@@ -7,6 +7,7 @@ import {
 } from "../lib/assistant";
 import { generateMode, listTopics } from "../lib/llm";
 import { recordQuiz, useSkillTopics } from "../lib/skills";
+import { saveSkillTopics } from "../lib/skillSync";
 import { useWorkspaces } from "../lib/workspaces";
 import { AssistantOutput } from "./AssistantOutput";
 import { Nav } from "./Nav";
@@ -91,22 +92,29 @@ export function AssistantPage() {
 
   // A finished quiz is a practice session, so it is rated on the skills page
   // against the interviews already there.
-  const recordQuizScore = (correct: number, answered: number) => {
+  const recordQuizScore = (
+    correct: number,
+    answered: number,
+    details: { question: string; correct: boolean }[],
+  ) => {
     if (!subject || !topic || answered === 0) {
       return;
     }
 
     const score = Math.round((correct / answered) * 100);
 
-    setSkillTopics((current) =>
-      recordQuiz(current, {
+    setSkillTopics((current) => {
+      const next = recordQuiz(current, {
         name: topic,
         // The plain name, so a quiz joins the subject the interview already
         // made instead of starting a second card beside it.
         subject: subject.title,
         score,
-      }),
-    );
+        details,
+      });
+      void saveSkillTopics(next);
+      return next;
+    });
     setRecorded(
       `${score}% on ${topic} saved to skill intelligence, as a quiz session.`,
     );

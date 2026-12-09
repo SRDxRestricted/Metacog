@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import {
   appendSession,
@@ -22,6 +22,7 @@ import {
   type Topic,
 } from "../lib/skills";
 import { Nav } from "./Nav";
+import { loadSkillTopics, saveSkillTopics } from "../lib/skillSync";
 import { FIELD_CLASS, Reveal, SectionLabel, Shell } from "./primitives";
 
 function score(value: number | null) {
@@ -120,6 +121,33 @@ function Standing({
 
 export function SkillsPage() {
   const [topics, setTopics] = useSkillTopics();
+
+  // Pull a saved copy from the server when this browser has none, so progress
+  // survives a cleared browser or a new device.
+  useEffect(() => {
+    let current = true;
+
+    void loadSkillTopics().then((serverTopics) => {
+      if (!current || !serverTopics || serverTopics.length === 0) {
+        return;
+      }
+
+      setTopics((local) => (local.length === 0 ? (serverTopics as Topic[]) : local));
+    });
+
+    return () => {
+      current = false;
+    };
+  }, [setTopics]);
+
+  // Mirror every change to the server so other devices see it.
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void saveSkillTopics(topics);
+    }, 600);
+
+    return () => window.clearTimeout(timer);
+  }, [topics]);
   const [view, setView] = useState<ScoringView>("blended");
   const [subject, setSubject] = useState("all");
   const [openId, setOpenId] = useState<string | null>(null);
@@ -643,6 +671,34 @@ function TopicDetail({
           <p className="mt-3 font-mono text-[8.5px] uppercase tracking-[0.18em] text-taupe">
             {last ? `Last practised ${last.days} days ago` : "No sessions logged"}
           </p>
+
+          {(() => {
+            const missed = topic.sessions
+              .filter((session) => session.kind === "quiz")
+              .flatMap((session) => session.details ?? [])
+              .filter((detail) => !detail.correct);
+
+            if (missed.length === 0) {
+              return null;
+            }
+
+            const unique = [...new Set(missed.map((detail) => detail.question))];
+
+            return (
+              <div className="mt-3 border-t border-sand/20 pt-3">
+                <p className="font-mono text-[8.5px] uppercase tracking-[0.24em] text-sand">
+                  Missed in quizzes
+                </p>
+                <ul className="mt-2 space-y-1.5 text-[11.5px] leading-snug text-taupe">
+                  {unique.slice(0, 6).map((question) => (
+                    <li key={question} className="border-l border-sand/40 pl-3">
+                      {question}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            );
+          })()}
 
           <dl className="mt-3 space-y-1.5 border-t border-sand/20 pt-3 text-[11.5px] leading-snug">
             {gap !== null ? (
