@@ -92,7 +92,11 @@ Rules:
    paraphrase a quote, and never quote the QUESTION.
 4. "score" is 0 to 100: how well this answer would land with a real
    interviewer for this question. Judge judgement and structure, not
-   confidence, and do not reward length on its own.
+   confidence, and do not reward length on its own. Score the answer fairly,
+   not harshly: an answer that is clear and covers the main points is 65–80; an
+   answer with its own detail and reasoning is 80–90; only an answer that
+   misses the question, says almost nothing or is wrong goes below 60. Do not
+   go below 40 unless the answer is empty or plainly wrong.
 5. "rubric" is 3 to 4 points, each "name" at most six words, in the order a
    real interviewer would weigh them.
 6. "gaps" is what to say differently next time: at most three, each one

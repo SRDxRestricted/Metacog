@@ -84,7 +84,10 @@ Rules:
    that was not given is not in the list, so nothing is scored for it.
 3. "score" is 0 to 100 per answer: how it would land with a real interviewer
    for that question. Judge judgement and structure, and never answer length on
-   its own.
+   its own. Score fairly, not harshly: a clear answer that covers the main
+   points is 65–80; one with its own detail and reasoning is 80–90; only an
+   answer that misses the question or says almost nothing goes below 60. Below
+   40 is for an empty or plainly wrong answer.
 4. "gap" is one sentence per answer: the single most useful thing to say
    differently next time, about that answer.
 5. "themes" is what repeats across the answers — at most three, each a name of

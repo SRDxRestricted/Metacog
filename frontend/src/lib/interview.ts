@@ -73,7 +73,7 @@ export const DEFAULT_QUESTIONS = 6;
 export const MIN_QUESTIONS = 3;
 export const MAX_QUESTIONS = 8;
 
-const REQUEST_TIMEOUT = 8000;
+const REQUEST_TIMEOUT = 40000;
 const RESUME_TIMEOUT = 30000;
 
 const HEADING =
@@ -305,12 +305,12 @@ export function focusSummary(focus: InterviewFocus): string {
 }
 
 const RESUME_MOVES = [
-  "take me into the decision behind that, not the description",
-  "what did you personally own there, and what did the team own",
-  "what would you do differently with what you know now",
-  "who was the hardest person to convince, and how did you do it",
-  "where did it nearly fail, and what did you change",
-  "what did it cost — time, money or someone's patience",
+  "what did you do there, in your own words",
+  "which tools did you use there",
+  "what part did you own, and what part did the team own",
+  "what was the hardest part, and how did you get past it",
+  "what did you learn there that you still use",
+  "what would you do differently now",
 ];
 
 function trim(text: string, limit: number): string {
@@ -364,12 +364,12 @@ function subjectPool(focus: InterviewFocus): InterviewQuestion[] {
   const role = focus.role ? focus.role.toLowerCase() : null;
 
   const texts = [
+    `What first got you interested in ${lower}?`,
     role
-      ? `Pick one ${lower} decision you got wrong in your work as a ${role}. What did it teach you?`
-      : `Pick one ${lower} decision you got wrong. What did it teach you?`,
-    `Describe the last ${lower} problem you solved end to end — the constraint first, then the trade-off.`,
-    `What is the most common mistake you see people make in ${lower}?`,
-    `Where would you go deeper in ${lower} if we had another hour?`,
+      ? `How do you use ${lower} in your work as a ${role}?`
+      : `How do you use ${lower} in your own work?`,
+    `How do you usually study or practise ${lower}?`,
+    `Tell me about a ${lower} problem you worked on recently, in your own words.`,
   ];
 
   return texts.map((text, index) => ({
@@ -389,10 +389,10 @@ function rolePool(focus: InterviewFocus): InterviewQuestion[] {
   const lower = role.toLowerCase();
 
   const texts = [
-    `How do you know when an answer from a ${lower} is good enough to ship?`,
-    `What separates a strong ${lower} from a senior one?`,
-    `Tell me about a ${lower} decision you would now reverse. Why?`,
-    `What do you think you are judged on as a ${lower}, and what are you actually judged on?`,
+    `What tools and stack do you use most as a ${lower}, and why those?`,
+    `Walk me through how you start a typical piece of work as a ${lower}.`,
+    `How do you check your own work before you hand it over?`,
+    `Which part of the job do you enjoy most, and which part is hardest?`,
   ];
 
   return texts.map((text, index) => ({
@@ -400,6 +400,32 @@ function rolePool(focus: InterviewFocus): InterviewQuestion[] {
     focus: role,
     text,
   }));
+}
+
+/**
+ * The first question of every interview: Metacog introduces itself and asks the
+ * candidate to introduce themselves. It is fixed here rather than planned by
+ * the model, so it opens the same way every time.
+ */
+export function introductionQuestion(focus: InterviewFocus): InterviewQuestion {
+  const parts: string[] = [];
+
+  if (focus.role) {
+    parts.push(`the ${focus.role} role`);
+  }
+
+  if (focus.subject) {
+    parts.push(focus.subject.toLowerCase());
+  }
+
+  const about = parts.length > 0 ? ` You are sitting for ${parts.join(" in ")}.` : "";
+  const resume = focus.resume ? " I have your résumé in front of me." : "";
+
+  return {
+    id: "intro",
+    focus: "Introduction",
+    text: `Hi, I'm Metacog AI, and I'll be your interviewer today.${about}${resume} To start, introduce yourself — your name, and the work you do.`,
+  };
 }
 
 function openingQuestion(focus: InterviewFocus): InterviewQuestion {
@@ -412,22 +438,22 @@ function openingQuestion(focus: InterviewFocus): InterviewQuestion {
     return {
       id: "opening",
       focus: named.label,
-      text: `Start where the detail is thickest: ${named.label}. What did you own there, and what did the team own?`,
+      text: `Let's start with ${named.label}. What did you do there, in your own words?`,
     };
   }
 
   if (role) {
     return {
       id: "opening",
-      focus: "Positioning",
-      text: `We have twenty minutes. Start with the work you have done as a ${role} — what did you actually own?`,
+      focus: "Your work",
+      text: `What kind of work do you do as a ${role}?`,
     };
   }
 
   return {
     id: "opening",
     focus: focus.subject ?? "Open",
-    text: `We have twenty minutes. Start with the last ${subject} problem you actually shipped — the constraint first, then what you owned.`,
+    text: `What first got you interested in ${subject}?`,
   };
 }
 

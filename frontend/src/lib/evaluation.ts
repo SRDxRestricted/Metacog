@@ -37,6 +37,29 @@ export type EvaluationRequest = {
 /** Judging is slower than planning, and slower still on a cold provider. */
 const REQUEST_TIMEOUT = 20000;
 
+/**
+ * The five steps a score falls in. Every score on the interview pages shows
+ * the label from here, so a 45 reads the same in the live feedback and in the
+ * final result.
+ */
+export const SCORE_BANDS = [
+  { min: 80, label: "Strong" },
+  { min: 60, label: "Solid" },
+  { min: 40, label: "Developing" },
+  { min: 20, label: "Building" },
+  { min: 0, label: "Starting out" },
+] as const;
+
+/** The label for one score: 0–19, 20–39, 40–59, 60–79 and 80–100. */
+export function scoreBand(value: number): string {
+  const bounded = Math.max(0, Math.min(100, Math.round(value)));
+
+  return (
+    SCORE_BANDS.find((entry) => bounded >= entry.min) ??
+    SCORE_BANDS[SCORE_BANDS.length - 1]!
+  ).label;
+}
+
 function verdictFor(score: number): Verdict {
   return score >= 80 ? "strong" : score >= 60 ? "solid" : "developing";
 }

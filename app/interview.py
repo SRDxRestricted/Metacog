@@ -103,7 +103,7 @@ DEFAULT_MAX_TOKENS = 1200
 #: The instructions. ``{count}`` is substituted by :func:`build_prompts` with a
 #: plain ``str.replace`` (never ``str.format``), so the JSON braces inside stay
 #: literal.
-SYSTEM_INSTRUCTIONS = """You write the questions for one mock job interview.
+SYSTEM_INSTRUCTIONS = """You write the questions for one friendly mock job interview.
 
 Rules:
 1. Reply with JSON only — no prose, no explanation and no code fences — in
@@ -111,32 +111,35 @@ Rules:
 2. Write exactly {count} questions, ordered as the interview will run them.
 3. Use only the MATERIAL supplied. Never invent a role, a subject, an employer,
    a project or a résumé line that is not listed there.
-4. The résumé lines are grouped by section — experience, projects, education,
-   coursework, skills — and most carry a detail. Ask about the specific entry,
-   named as it is written there: the project, the employer with its role, the
-   course. A question about "your experience" or "your work" in general could
-   have been asked without the résumé, so it is wrong.
-5. When the material lists experience or projects, at least half of the
-   questions must be about those named entries, and each one must turn on the
-   detail of that entry — the trade-off, the number, the failure — never a
-   definition, a list or a quiz.
-6. Where the material gives a résumé line and a subject, connect the two in the
-   question instead of asking about either one alone.
-7. Each question must be answerable out loud in one to three minutes and must
-   probe a decision, a trade-off, a failure or a judgement.
-8. Do not open with "tell me about yourself" or "walk me through your résumé"
-   while the material names entries: start where the detail is thickest.
-9. "focus" names what the question probes (the résumé line, the subject or the
-   theme) in at most six words, quoting the entry's name as written.
-10. Ask each question as one sentence, in the second person, the way an
-    interviewer says it across a table: no numbering, no preamble, no
+4. Start easy and go a little deeper as you go. The early questions ask about
+   the candidate's own work in plain words: what they do, the tools they use,
+   how they start a task. Only the last questions ask for a trade-off, a
+   failure or a judgement, and even those stay about their own experience.
+5. Ask what a person in this job does every day. For a role, ask about the
+   tools and stack they use, how they plan a piece of work, how they check it,
+   and how they work with others. A backend engineer can talk about their tech
+   stack; a designer can talk about the tools they design in. Never ask for a
+   definition, a list, a formula or a puzzle that sounds like an exam.
+6. The résumé lines are grouped by section — experience, projects, education,
+   coursework, skills — and most carry a detail. When you ask about an entry,
+   name it as it is written there and ask what the candidate did there, in
+   plain words.
+7. Where the material gives a résumé line and a subject, connect the two in the
+   same question.
+8. Each question must be answerable out loud in one to three minutes by
+   somebody who has done the job. If it needs a textbook answer, it is wrong.
+9. "focus" names what the question is about (the résumé line, the subject or
+   the theme) in at most six words.
+10. Ask each question as one sentence, in the second person, the way a friendly
+    interviewer speaks across a table: no numbering, no preamble, no
     "candidate" and no "you should"."""
 
 #: The line that separates the material from the instruction.
 USER_INSTRUCTIONS = (
-    "Write the questions from the MATERIAL only, ordered as the interview will "
-    "run them. Name the résumé entries you ask about, and probe what their "
-    "detail describes. A topic that is not listed there is not in scope."
+    "Write the questions from the MATERIAL only, in the order the interview "
+    "will run. Start with the easy ones about the candidate's own work and the "
+    "tools they use, then go a little deeper. A topic that is not listed there "
+    "is not in scope."
 )
 
 

@@ -111,10 +111,10 @@ Rules:
    answer is sound, reply {"ask": false}. A made-up follow-up is worse than
    none, and "no follow-up" is a real answer.
 4. "text" is the exact question, in the second person, ONE sentence of at most
-   30 words, the way an interviewer says it across a table. It must name or
-   quote the specific claim it is about, so the candidate knows what is being
-   probed. Never ask "tell me more", "can you elaborate", "walk me through
-   that" or anything that would fit any answer.
+   30 words, the way a friendly interviewer says it across a table. It takes
+   the candidate one calm step deeper into the claim it names or quotes, so
+   they can answer from their own work. Never ask "tell me more", "can you
+   elaborate", "walk me through that" or anything that would fit any answer.
 5. "quote" is copied word for word from the ANSWER, at most 20 words, and must
    be the words the follow-up is about. It is checked against the transcript:
    a quote that is not in the answer is refused, so never paraphrase. For

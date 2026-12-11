@@ -2,11 +2,13 @@ import { motion, useReducedMotion } from "framer-motion";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { ChangeEvent, DragEvent } from "react";
 import { API_URL, apiReachable } from "../lib/api";
-import { requestEvaluation, type Evaluation } from "../lib/evaluation";
+import { requestEvaluation, scoreBand, type Evaluation } from "../lib/evaluation";
 import {
   buildQuestions,
   DEFAULT_QUESTIONS,
   focusSummary,
+  introductionQuestion,
+  MIN_QUESTIONS,
   readResume,
   requestQuestions,
   ROLES,
@@ -249,9 +251,13 @@ export function InterviewStudioPage() {
 
     setBuilding(true);
 
-    const remote = await requestQuestions(next, count);
+    const planned = (await requestQuestions(next, count)) ?? buildQuestions(next, count);
 
-    setQuestions(remote ?? buildQuestions(next, count));
+    // The introduction is always the first question, and it is fixed here so
+    // every interview opens the same way.
+    setQuestions(
+      [introductionQuestion(next), ...planned].slice(0, Math.max(count, MIN_QUESTIONS)),
+    );
     setFocus(next);
     setAnswers({});
     setFeedback({});
@@ -1554,7 +1560,7 @@ A follow-up on your last answer.
           {verdict ? (
             <div className="mt-3 border-t border-sand/20 pt-3">
               <p className="flex flex-wrap items-baseline gap-3 font-mono text-[8px] uppercase tracking-[0.24em]">
-                <span className="text-cream">{verdict.verdict}</span>
+                <span className="text-cream">{scoreBand(verdict.score)}</span>
                 <span className="text-taupe">{verdict.score}/100</span>
               </p>
 
@@ -1713,12 +1719,15 @@ function InterviewResult({
             Interview result
           </p>
 
-          <p className="mt-3 flex flex-wrap items-baseline gap-4">
-            <span className="font-display text-[clamp(2rem,4.4vw,3.2rem)] leading-none text-bone">
-              {report.verdict}
+          <p className="mt-3 flex flex-wrap items-end gap-x-5 gap-y-2">
+            <span className="font-display text-[clamp(4rem,12vw,7.5rem)] leading-[0.85] text-bone">
+              {report.score}
             </span>
-            <span className="font-mono text-[11px] uppercase tracking-[0.24em] text-cream">
-              {report.score}/100
+            <span className="pb-2 font-mono text-[11px] uppercase tracking-[0.24em] text-taupe">
+              /100
+            </span>
+            <span className="pb-2 font-display text-[clamp(1.4rem,3vw,2.2rem)] leading-none text-cream">
+              {scoreBand(report.score)}
             </span>
           </p>
 
