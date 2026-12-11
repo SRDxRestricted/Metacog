@@ -1,11 +1,13 @@
 import { motion, useReducedMotion, useScroll, useTransform } from "framer-motion";
 import { useRef } from "react";
+import { useSession } from "../lib/auth";
 import { Action, EASE, Reveal, Shell } from "./primitives";
 
 const HEADLINE = ["One mind for", "everything", "you know."];
 
 export function Hero() {
   const section = useRef<HTMLElement>(null);
+  const { session } = useSession();
   const reduce = useReducedMotion();
   const { scrollYProgress } = useScroll({
     target: section,
@@ -94,7 +96,9 @@ export function Hero() {
             </Reveal>
             <Reveal delay={0.54} className="sm:col-span-5 sm:justify-self-end">
               <div className="flex flex-wrap items-center gap-3">
-                <Action href="#/auth">Get started</Action>
+                <Action href={session ? "#/dashboard" : "#/auth"}>
+                  {session ? "Dashboard" : "Get started"}
+                </Action>
                 <Action href="#how-it-works" variant="outline">
                   How it works
                 </Action>
