@@ -4,6 +4,20 @@ import type { ChatMessage } from "../lib/workspaces";
 import { FIELD_CLASS } from "./primitives";
 import { RichText } from "./RichText";
 
+/**
+ * The answer without its inline `[Source: …]` citations. Each one is shown
+ * once, in the list under the answer, so the same page is not named a dozen
+ * times inside the text.
+ */
+function withoutCitations(text: string): string {
+  return text
+    .replace(/\[Source:[^\]]*\]/g, "")
+    .split(/\r?\n/)
+    .map((line) => line.replace(/[ \t]{2,}/g, " ").trimEnd())
+    .join("\n")
+    .trim();
+}
+
 type ChatPanelProps = {
   eyebrow: string;
   title: string;
@@ -87,12 +101,19 @@ export function ChatPanel({
                 {message.answered === false ? "Metacog · general knowledge" : "Metacog · cited"}
               </p>
               <RichText
-                text={message.text}
+                text={withoutCitations(message.text)}
                 className="mt-2 text-sm leading-[1.7] text-bone/90"
               />
               {message.answered !== false && message.sources && message.sources.length > 0 ? (
                 <ul className="mt-3 space-y-1">
-                  {message.sources.map((source) => (
+                  {message.sources
+                    .filter(
+                      (source, index, all) =>
+                        all.findIndex(
+                          (row) => row.label === source.label && row.page === source.page,
+                        ) === index,
+                    )
+                    .map((source) => (
                     <li
                       key={`${message.id}-${source.label}-${source.page}`}
                       className="font-mono text-[10px] leading-relaxed text-cream/85"
