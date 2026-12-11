@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { saveCards } from "../lib/cards";
-import { DEPTHS, MODES, type Depth, type ModeId, type Studio } from "../lib/assistant";
+import { MODES, type ModeId, type Studio } from "../lib/assistant";
 import { Reveal, Shell } from "./primitives";
 
 type Props = {
@@ -32,57 +32,31 @@ function Loading({ entry, topic }: { entry: string; topic: string }) {
 }
 
 function Explanations({ studio }: { studio: Studio }) {
-  const [depth, setDepth] = useState<Depth>("plain");
-  const current =
-    studio.explanation.find((item) => item.depth === depth) ??
-    studio.explanation[0];
+  const citation = studio.explanation[0]?.citation ?? studio.citation;
 
   return (
-    <section aria-labelledby="explanation-depth">
-      <div className="flex flex-wrap items-baseline justify-between gap-4">
-        <h2
-          id="explanation-depth"
-          className="font-display text-2xl leading-tight text-bone"
-        >
-          One passage, three depths
-        </h2>
+    <section aria-labelledby="explanation-heading">
+      <h2
+        id="explanation-heading"
+        className="font-display text-2xl leading-tight text-bone"
+      >
+        Explanation
+      </h2>
 
-        <div role="tablist" aria-label="Explanation depth" className="flex flex-wrap gap-2">
-          {DEPTHS.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              role="tab"
-              aria-selected={depth === item.id}
-              onClick={() => setDepth(item.id)}
-              className={`border px-3 py-2 font-mono text-[9px] uppercase tracking-[0.24em] transition-colors duration-300 ${
-                depth === item.id
-                  ? "border-cream bg-cream text-ink"
-                  : "border-sand/35 text-taupe hover:border-cream/60 hover:text-cream"
-              }`}
-            >
-              {item.label}
-            </button>
-          ))}
-        </div>
+      <div className="mt-5 space-y-5 border-t border-sand/25 pt-6">
+        {studio.explanation.map((item) => (
+          <p
+            key={item.depth}
+            className="max-w-[62ch] text-[15px] leading-[1.8] text-bone/90"
+          >
+            {item.body}
+          </p>
+        ))}
+
+        <p className="font-mono text-[11px] leading-relaxed text-cream/85">
+          [Source: {citation.source}, Page: {citation.page}]
+        </p>
       </div>
-
-      {current ? (
-        <div className="mt-5 border-t border-sand/25 pt-6">
-          <p className="max-w-[62ch] text-[15px] leading-[1.8] text-bone/90">
-            {current.body}
-          </p>
-
-          <p className="mt-5 font-mono text-[11px] leading-relaxed text-cream/85">
-            [Source: {current.citation.source}, Page: {current.citation.page}]
-          </p>
-
-          <p className="mt-5 max-w-[56ch] text-[12.5px] leading-relaxed text-taupe">
-            The depth stays on the same passage. Ask for the deeper version and
-            it goes one level down, not to a new source.
-          </p>
-        </div>
-      ) : null}
     </section>
   );
 }
@@ -294,40 +268,46 @@ function Cards({ studio }: { studio: Studio }) {
   );
 }
 
-function Adaptation({ studio }: { studio: Studio }) {
+function Roadmap({ studio }: { studio: Studio }) {
   return (
-    <section aria-labelledby="adaptation-heading">
+    <section aria-labelledby="roadmap-heading">
       <h2
-        id="adaptation-heading"
+        id="roadmap-heading"
         className="font-display text-2xl leading-tight text-bone"
       >
-        A suggested study order
+        How to study {studio.topic}
       </h2>
 
-      <dl className="mt-5 border-t border-sand/25">
-        {studio.adaptation.map((row) => (
-          <div
-            key={row.label}
-            className="grid gap-2 border-b border-sand/20 py-6 sm:grid-cols-12 sm:gap-5"
-          >
-            <dt className="font-mono text-[9px] uppercase tracking-[0.26em] text-sand sm:col-span-4">
-              {row.label}
-            </dt>
-            <dd className="sm:col-span-8">
-              <span className="block font-display text-xl leading-tight text-bone">
-                {row.value}
-              </span>
-              <span className="mt-1.5 block max-w-[52ch] text-[12.5px] leading-relaxed text-taupe">
-                {row.note}
-              </span>
-            </dd>
-          </div>
-        ))}
-      </dl>
+      <p className="mt-2 text-[13px] leading-relaxed text-taupe">
+        Start at step one and follow the steps down.
+      </p>
 
-      <p className="mt-6 max-w-[58ch] text-[12.5px] leading-relaxed text-taupe">
-        These are suggestions drawn from the passage, not a measured schedule.
-        Nothing is scored, and the order belongs to {studio.topic}.
+      <ol className="mt-6 border-t border-sand/25">
+        {studio.roadmap.map((step, index) => (
+          <li key={step.id} className="relative grid grid-cols-[auto_1fr] gap-5 border-b border-sand/20 py-6">
+            <span className="flex flex-col items-center gap-2">
+              <span className="flex h-7 w-7 items-center justify-center border border-sand/50 font-mono text-[10px] tracking-[0.14em] text-cream">
+                {String(index + 1).padStart(2, "0")}
+              </span>
+              {index < studio.roadmap.length - 1 ? (
+                <span aria-hidden="true" className="w-px flex-1 bg-sand/30" />
+              ) : null}
+            </span>
+
+            <span className="min-w-0">
+              <span className="block font-display text-xl leading-tight text-bone">
+                {step.title}
+              </span>
+              <span className="mt-2 block max-w-[58ch] text-[13px] leading-relaxed text-taupe">
+                {step.body}
+              </span>
+            </span>
+          </li>
+        ))}
+      </ol>
+
+      <p className="mt-5 font-mono text-[11px] leading-relaxed text-cream/85">
+        [Source: {studio.citation.source}, Page: {studio.citation.page}]
       </p>
     </section>
   );
@@ -421,7 +401,7 @@ export function AssistantOutput({
             </div>
           ) : (
             <div className="mt-8">
-              <Adaptation studio={studio} />
+              <Roadmap studio={studio} />
             </div>
           )}
 

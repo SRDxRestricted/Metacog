@@ -150,7 +150,7 @@ export function AssistantPage() {
       : !topic
         ? "Choose a topic first — everything is built from it."
         : !mode
-          ? "Now pick what to generate: an explanation, a quiz, flashcards or an adaptation."
+          ? "Now pick what to generate: an explanation, a quiz, flashcards or a roadmap."
           : `${chosen?.title} for ${topic}, from ${subject.code}.`;
 
   return (
@@ -177,11 +177,9 @@ export function AssistantPage() {
 
                 <Reveal delay={0.12}>
                   <p className="mt-6 max-w-[64ch] text-[15px] leading-[1.75] text-taupe">
-                    The assistant reads the subjects and notes already in your
-                    workspaces. Pick a subject, pick a topic inside it, then ask
-                    for one of four things: an explanation at three depths, a
-                    quiz from the same passage, the cards, or the order they come
-                    back in. What it makes opens on its own page.
+                    Pick a subject, a topic inside it, then one output: an
+                    explanation, a quiz, cards or a study order. It opens on its
+                    own page.
                   </p>
                 </Reveal>
               </div>
@@ -354,10 +352,8 @@ export function AssistantPage() {
 
             <div className="mt-10 border-t border-sand/25 pt-8">
               <p className="max-w-[58ch] text-[12.5px] leading-relaxed text-taupe">
-                It generates the one thing you asked for, opens it on a full
-                page, and puts the assistant back underneath when you close it.
-                Change the subject, the topic or the mode and nothing carries
-                over from the last run.
+                It makes the one output you ask for and opens it on its own
+                page. A new subject or topic starts fresh.
               </p>
             </div>
           </div>
@@ -405,9 +401,8 @@ export function AssistantPage() {
                   </figure>
 
                   <p className="mt-6 border-t border-sand/20 pt-5 text-[12.5px] leading-relaxed text-taupe">
-                    Every mode reads the topic you chose and the passage behind
-                    it. Pick one at a time — the other three stay on the
-                    assistant page until you ask for them.
+                    Each mode reads the topic you chose and the passage behind
+                    it. Pick one at a time.
                   </p>
                 </div>
               </Reveal>
@@ -426,9 +421,8 @@ export function AssistantPage() {
 
             <Reveal delay={0.08} className="lg:col-span-6 lg:col-start-7">
               <p className="max-w-[58ch] text-sm leading-relaxed text-taupe">
-                Every explanation, question and card here is generated from the
-                topic you choose, and each one points back to a page in that
-                subject. Change the topic and the assistant rebuilds from it.
+                Each explanation, question and card comes from the topic you
+                choose and points to a page in that subject.
               </p>
 
               <a

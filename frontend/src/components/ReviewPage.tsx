@@ -52,8 +52,7 @@ export function ReviewPage() {
             <Reveal delay={0.12}>
               <p className="mt-6 max-w-[62ch] text-[15px] leading-[1.75] text-taupe">
                 {due.length} due · {retiredCount} retired · {cards.length} saved.
-                Missed cards come back first. Two correct answers in a row retire
-                a card.
+                Two correct answers in a row retire a card.
               </p>
             </Reveal>
           </Shell>
@@ -98,8 +97,7 @@ export function ReviewPage() {
             </div>
           ) : (
             <p className="text-[13px] leading-relaxed text-taupe">
-              Nothing due right now. Save cards from the assistant to build a
-              review queue.
+              Nothing due. Save cards from the assistant first.
             </p>
           )}
         </Shell>

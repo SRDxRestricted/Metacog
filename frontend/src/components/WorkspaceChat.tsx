@@ -262,9 +262,8 @@ function WorkspaceView({
             </div>
 
             <p className="mt-6 border-l border-sand/50 pl-5 text-[13px] leading-relaxed text-taupe">
-              Every answer on this page is read from {documentCount} documents inside{" "}
-              {workspace.title}. Nothing outside this workspace is searched, and the hub chat is
-              where the subjects are read together.
+              Answers come from the {documentCount} documents in {workspace.title}. Nothing
+              outside this workspace is searched.
             </p>
 
             {others.length > 0 ? (

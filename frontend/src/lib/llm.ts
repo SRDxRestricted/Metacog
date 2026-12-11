@@ -1,6 +1,6 @@
 import {
   buildStudio,
-  type AdaptationRow,
+  type RoadmapStep,
   type Explanation,
   type Flashcard,
   type ModeId,
@@ -129,18 +129,18 @@ function asCards(base: Studio, payload: unknown): Flashcard[] | null {
   return built.length > 0 ? built : null;
 }
 
-function asAdaptation(payload: unknown): AdaptationRow[] | null {
-  const built: AdaptationRow[] = [];
+function asRoadmap(base: Studio, payload: unknown): RoadmapStep[] | null {
+  const built: RoadmapStep[] = [];
 
-  items((payload as { rows?: unknown }).rows).forEach((entry) => {
-    const label = str(entry.label);
-    const value = str(entry.value);
+  items((payload as { steps?: unknown }).steps).forEach((entry, index) => {
+    const title = str(entry.title);
+    const body = str(entry.body);
 
-    if (!label || !value) {
+    if (!title || !body) {
       return;
     }
 
-    built.push({ label, value, note: str(entry.note) });
+    built.push({ id: `${base.subject.id}-step-${index}`, title, body });
   });
 
   return built.length > 0 ? built : null;
@@ -162,8 +162,8 @@ function merge(base: Studio, mode: ModeId, payload: unknown): Studio | null {
     return cards ? { ...base, cards } : null;
   }
 
-  const adaptation = asAdaptation(payload);
-  return adaptation ? { ...base, adaptation } : null;
+  const roadmap = asRoadmap(base, payload);
+  return roadmap ? { ...base, roadmap } : null;
 }
 
 /** The topics one subject's notes cover, read from the index by the API. */

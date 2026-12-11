@@ -27,7 +27,7 @@ export function LearningAssistant() {
     : undefined;
   const question = studio?.quiz[0];
   const cards = studio ? studio.cards.slice(0, 2) : [];
-  const returns = studio?.adaptation.find((row) => row.label === "Returns first");
+  const start = studio?.roadmap[0];
 
   const pickSubject = (id: string) => {
     setSubjectId(id);
@@ -364,19 +364,19 @@ export function LearningAssistant() {
                   <span className="font-mono text-[9px] tracking-[0.26em] text-cream">
                     04
                   </span>
-                  Adaptation
+                  Roadmap
                 </h3>
 
-                {returns ? (
+                {start ? (
                   <div className="mt-3 border-l border-sand/40 pl-4">
                     <p className="font-mono text-[9px] uppercase tracking-[0.24em] text-sand">
-                      {returns.label}
+                      Step one
                     </p>
                     <p className="mt-1.5 font-display text-lg leading-tight text-bone">
-                      {returns.value}
+                      {start.title}
                     </p>
                     <p className="mt-1.5 max-w-[44ch] text-[12px] leading-relaxed text-taupe">
-                      {returns.note}
+                      {start.body}
                     </p>
                   </div>
                 ) : null}

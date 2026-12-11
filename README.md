@@ -151,7 +151,7 @@ Pick a subject and a topic taken from the notes themselves, then ask for one out
 | Explanation | The same passage at three depths — plain, standard, deeper |
 | Quiz | Three multiple-choice questions with the answer's page |
 | Flashcards | Four cards, passage on the back |
-| Adaptation | How the study order reacts to your results |
+| Roadmap | How to start the topic, then the subtopics in order |
 
 A quiz score is saved as a practice session, so the skill page compares it with your interviews.
 
@@ -255,7 +255,7 @@ Model keys are read on the server. They never reach the browser bundle.
 | Endpoint | Body | Returns |
 | --- | --- | --- |
 | `GET /assistant/topics` | `?workspace=` | the topics that subject's notes cover |
-| `POST /assistant/generate` | `{workspace, topic, mode}` | one output (`explanation` / `quiz` / `cards` / `adaptation`), its citation and its passages |
+| `POST /assistant/generate` | `{workspace, topic, mode}` | one output (`explanation` / `quiz` / `cards` / `roadmap`), its citation and its passages |
 
 `GET /health` reports `{"status":"ok","llm_configured":bool}`.
 

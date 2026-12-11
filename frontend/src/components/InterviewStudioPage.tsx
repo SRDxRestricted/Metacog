@@ -62,8 +62,8 @@ const COUNTS = [3, 4, 6, 8];
  * It is one, and this names it: the command, and where to run it from.
  */
 const API_DOWN =
-  `The interview API is not answering at ${API_URL}. Start it from the ` +
-  "repository root — .venv/Scripts/python -m uvicorn app.main:app --port 8000 — " +
+  `The interview API is not running at ${API_URL}. Start it from the ` +
+  "repository root with .venv/Scripts/python -m uvicorn app.main:app --port 8000, " +
   "then try again.";
 
 const MIC_MESSAGES: Record<MicProblem, string> = {
@@ -78,17 +78,17 @@ const LOOP = [
   {
     index: "01",
     title: "Set the scope",
-    body: "A résumé, a role, a subject — one of them is enough, and any combination is allowed. Nothing outside it is asked.",
+    body: "A résumé, a role or a subject. One is enough.",
   },
   {
     index: "02",
     title: "The questions",
-    body: "As many as you have time for, each built from that scope only, each one level deeper than the last.",
+    body: "Questions from that scope only, each one level deeper.",
   },
   {
     index: "03",
     title: "The result",
-    body: "Every answer is read together at the end: one score, the themes that repeat, and what to practise next.",
+    body: "One score, the themes that repeat, and what to practise next.",
   },
 ];
 
@@ -426,10 +426,8 @@ export function InterviewStudioPage() {
 
                     <Reveal delay={0.12}>
                       <p className="mt-6 max-w-[64ch] text-[15px] leading-[1.75] text-taupe">
-                        Upload the résumé you actually send, name the role you are being
-                        interviewed for, name the subject, or give all three. Metacog builds one
-                        loop around whatever you give, asks it, then reads the whole interview
-                        back to you.
+                        Add a résumé, a role, a subject, or all three. Metacog asks questions from
+                        them, then reads the answers back to you.
                       </p>
                     </Reveal>
                   </div>
@@ -462,8 +460,7 @@ export function InterviewStudioPage() {
                   Build the loop from
                 </p>
                 <p className="mt-2 max-w-[52ch] text-[12.5px] leading-relaxed text-taupe">
-                  Any one of the three, or any combination of them. Only what you give is used,
-                  and nothing is assumed for you.
+                  Any one, or all three. Only what you give is used.
                 </p>
 
                 <div className="mt-7 space-y-4">
@@ -609,8 +606,7 @@ export function InterviewStudioPage() {
                           {readingFile ? "Reading your résumé…" : "Drop your résumé here"}
                         </span>
                         <span className="max-w-[46ch] text-[12.5px] leading-relaxed text-taupe">
-                          PDF, Word, .txt or .md. Then take the whole résumé into scope, or tick
-                          only the subjects and skills you want to be asked about.
+                          PDF, Word, .txt or .md. Then use the whole résumé or pick single entries.
                         </span>
                         <span className="border border-sand/40 px-4 py-2.5 font-mono text-[9px] uppercase tracking-[0.24em] text-cream">
                           Choose a file
@@ -653,8 +649,7 @@ export function InterviewStudioPage() {
                     </datalist>
 
                     <p className="mt-3 text-[12px] leading-relaxed text-taupe">
-                      The role the loop is being run for. Leave it empty to be asked about the
-                      rest only.
+                      The role to be interviewed for.
                     </p>
                   </section>
 
@@ -683,8 +678,7 @@ export function InterviewStudioPage() {
                     </label>
 
                     <p className="mt-3 text-[12px] leading-relaxed text-taupe">
-                      The subject the questions should land in. With a résumé, the two are
-                      connected rather than asked about separately.
+                      The subject for the questions.
                     </p>
                   </section>
                 </div>
@@ -713,8 +707,7 @@ export function InterviewStudioPage() {
                   </div>
 
                   <p className="mt-3 text-[12px] leading-relaxed text-taupe">
-                    Pick what fits your time. About three and a half minutes an answer, and the
-                    whole interview is read once at the end.
+                    About three and a half minutes an answer.
                   </p>
 
                   {savedSessions.length > 0 ? (
@@ -824,8 +817,7 @@ export function InterviewStudioPage() {
                   </ul>
 
                   <p className="mt-6 border-t border-sand/20 pt-5 text-[12.5px] leading-relaxed text-taupe">
-                    Your answers stay in this tab. One is only sent when you ask for feedback on
-                    it, and the whole interview when you end it.
+                    Answers stay in this tab. They are sent only for feedback and at the end.
                   </p>
                 </div>
               </Reveal>
@@ -1402,7 +1394,7 @@ function LiveInterview({
 
         {question.followup ? (
           <p className="mt-2 max-w-[42ch] text-center text-[11.5px] leading-relaxed text-taupe">
-            A follow-up on the answer you just gave.
+A follow-up on your last answer.
           </p>
         ) : null}
 
@@ -1502,8 +1494,7 @@ function LiveInterview({
             </p>
           ) : (
             <p className="mt-3 text-[12px] leading-relaxed text-taupe">
-              Answer out loud, then press stop. The recording is transcribed by the
-              API when you stop.
+              Answer out loud, then press stop.
             </p>
           )}
 

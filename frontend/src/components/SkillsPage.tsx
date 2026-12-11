@@ -219,8 +219,7 @@ export function SkillsPage() {
 
                 <Reveal delay={0.12}>
                   <p className="mt-6 max-w-[58ch] text-[15px] leading-[1.75] text-taupe">
-                    Every topic you have been quizzed or interviewed on, rated from
-                    your latest result — so you know what to open next.
+                    Every topic you practised, rated from your latest result.
                   </p>
                 </Reveal>
               </div>
@@ -248,10 +247,8 @@ export function SkillsPage() {
               </p>
 
               <p className="mt-3 max-w-[62ch] text-[13px] leading-relaxed text-taupe">
-                Every rating on this page comes from your own practice, so with nothing practised
-                yet there is nothing to measure. Run an interview in the studio — each topic you
-                answer is rated here — or upload notes in the knowledge hub to give the loop
-                something to ask about.
+                Ratings come from your own practice. Run an interview to rate a topic, or upload
+                notes first.
               </p>
 
               <div className="mt-5 flex flex-wrap items-center gap-5">
@@ -392,8 +389,7 @@ export function SkillsPage() {
               <ul>
                 {visible.length === 0 ? (
                   <li className="px-5 py-10 text-[13px] leading-relaxed text-taupe">
-                    No topics in this subject yet. Run an interview, and the topics you answer
-                    are rated here.
+                    No rated topics in this subject yet.
                   </li>
                 ) : null}
 
@@ -575,7 +571,7 @@ export function SkillsPage() {
 
               {scored.length === 0 ? (
                 <p className="mt-5 text-[12.5px] leading-relaxed text-taupe">
-                  Nothing to order yet. A recorded result gives this list its first entry.
+                  Nothing to order yet.
                 </p>
               ) : null}
 
@@ -610,8 +606,7 @@ export function SkillsPage() {
               </ol>
 
               <p className="mt-6 border-t border-sand/20 pt-4 text-[11.5px] leading-relaxed text-taupe">
-                Ranked by weakness, time since practice and weight. Interview
-                studio results land here on their own.
+                Ranked by weakness, time since practice and weight.
               </p>
             </div>
           </div>

@@ -266,9 +266,8 @@ export function KnowledgeHubPage() {
 
                 <Reveal delay={0.12}>
                   <p className="mt-6 max-w-[64ch] text-[15px] leading-[1.75] text-taupe">
-                    Each workspace keeps its own documents, its own answers and its own chat. Ask on
-                    the right and Metacog reads across all of them together, then tells you which
-                    subject said what.
+                    Each workspace keeps its own documents and chat. Ask on the right and Metacog
+                    searches all of them.
                   </p>
                 </Reveal>
               </div>
@@ -361,9 +360,7 @@ export function KnowledgeHubPage() {
                 </p>
 
                 <p className="mt-3 max-w-[58ch] text-[13px] leading-relaxed text-taupe">
-                  Notes go into one subject and are counted with its documents. A .txt, .md or
-                  .pdf file is read and indexed by the API — a PDF's pages are counted as the
-                  file has them — or paste the text in below.
+                  A .txt, .md or .pdf file is indexed with its own pages, or paste the text below.
                 </p>
 
                 <label className="mt-4 flex flex-col gap-2">
@@ -530,9 +527,8 @@ export function KnowledgeHubPage() {
                 </p>
 
                 <p className="mt-3 max-w-[58ch] text-[13px] leading-relaxed text-taupe">
-                  The hub is empty. No notes have been uploaded, so there is nothing to list and
-                  nothing for the chat to read — nothing here is filled in for you. Add a subject
-                  first, then upload your notes to it: a .txt, .md or .pdf file, or text you paste.
+                  Nothing is uploaded yet. Add a subject, then upload a .txt, .md or .pdf file, or
+                  paste text.
                 </p>
 
                 <button
@@ -607,7 +603,7 @@ export function KnowledgeHubPage() {
                   title="All workspaces"
                   scope={`Reading across ${
                     workspaces.length === 1 ? "your workspace" : "all workspaces"
-                  } at once, then naming the subject behind every citation.`}
+                  }, with the source on every answer.`}
                   messages={chat.messages}
                   pending={chat.pending}
                   suggestions={suggestions}

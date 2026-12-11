@@ -2,7 +2,7 @@ import type { Workspace } from "./workspaces";
 
 export type Citation = { source: string; page: number };
 export type Depth = "plain" | "standard" | "deeper";
-export type ModeId = "explanation" | "quiz" | "cards" | "adaptation";
+export type ModeId = "explanation" | "quiz" | "cards" | "roadmap";
 
 export const MODES: {
   id: ModeId;
@@ -16,7 +16,7 @@ export const MODES: {
     index: "01",
     title: "Explanation",
     verb: "Generate explanation",
-    body: "One passage, three depths, the citation kept.",
+    body: "One explanation in three paragraphs.",
   },
   {
     id: "quiz",
@@ -33,11 +33,11 @@ export const MODES: {
     body: "Four cards, with the passage on the back.",
   },
   {
-    id: "adaptation",
+    id: "roadmap",
     index: "04",
-    title: "Adaptation",
-    verb: "Generate adaptation",
-    body: "A suggested study order, from the passage.",
+    title: "Roadmap",
+    verb: "Generate roadmap",
+    body: "How to start this topic, step by step.",
   },
 ];
 
@@ -71,7 +71,7 @@ export type Flashcard = {
   citation: Citation;
 };
 
-export type AdaptationRow = { label: string; value: string; note: string };
+export type RoadmapStep = { id: string; title: string; body: string };
 
 export type Studio = {
   subject: Workspace;
@@ -80,7 +80,7 @@ export type Studio = {
   explanation: Explanation[];
   quiz: QuizQuestion[];
   cards: Flashcard[];
-  adaptation: AdaptationRow[];
+  roadmap: RoadmapStep[];
 };
 
 const TOPICS: Record<string, string[]> = {
@@ -248,30 +248,35 @@ export function buildStudio(subject: Workspace, topic: string): Studio {
     },
   ];
 
-  const adaptation: AdaptationRow[] = [
+  const roadmap: RoadmapStep[] = [
     {
-      label: "Starting point",
-      value: "Recall, not argument",
-      note: `First pass on ${topic}: say the claim in your own words.`,
+      id: `${id}-r1`,
+      title: `The claim about ${topic}`,
+      body: `Start on page ${page} of ${subject.source}. Say what ${topic} claims there in one sentence.`,
     },
     {
-      label: "Retires first",
-      value: `${topic} · recall`,
-      note: "Start with the recall step; it is the one most often skipped.",
+      id: `${id}-r2`,
+      title: "The account behind it",
+      body: `Name the account the claim belongs to, then say how ${claim} would read under another account.`,
     },
     {
-      label: "Returns first",
-      value: `${topic} · the qualification`,
-      note: "The qualification is the step most notes drop, so revisit it before adding new material.",
+      id: `${id}-r3`,
+      title: "The qualification",
+      body: `Find the sentence on page ${page} that limits the claim. Keep it beside the claim; most notes drop it.`,
     },
     {
-      label: "Next question",
-      value: "One level deeper",
-      note: `Then take the next ${topic} question one level deeper. Nothing is scored.`,
+      id: `${id}-r4`,
+      title: `Fitting it into ${subject.title}`,
+      body: `Write two lines on how ${topic} connects to the rest of the subject.`,
+    },
+    {
+      id: `${id}-r5`,
+      title: "The next question",
+      body: `Name what page ${page} leaves open, and what would have to be true for it to be settled.`,
     },
   ];
 
-  return { subject, topic, citation, explanation, quiz, cards, adaptation };
+  return { subject, topic, citation, explanation, quiz, cards, roadmap };
 }
 
 export function sessionLine(answered: number, correct: number): string {

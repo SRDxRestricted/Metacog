@@ -53,7 +53,7 @@ from .knowledge import (  # noqa: E402
 )
 from .llm import with_fallback  # noqa: E402
 
-ModeId = Literal["explanation", "quiz", "cards", "adaptation"]
+ModeId = Literal["explanation", "quiz", "cards", "roadmap"]
 
 #: Keys the assistant will use, its own first so its spend stays separable.
 ASSISTANT_KEY_VARIABLES = ("ASSISTANT_API_KEY", "LLM_API_KEY", "GROQ_API_KEY")
@@ -82,7 +82,7 @@ _BUDGETS: dict[str, int] = {
     "explanation": 3200,
     "quiz": 1700,
     "cards": 1100,
-    "adaptation": 1200,
+    "roadmap": 1400,
 }
 
 #: Chunks sampled for topic naming (spread by hash, not just the first pages).
@@ -98,10 +98,11 @@ _SYSTEM = (
 
 _BRIEFS: dict[str, str] = {
     "explanation": (
-        "Write exactly three short explanations of the topic: plain (about 40 "
-        "words, no jargon), standard (about 60 words, in course language) and "
-        "deeper (about 70 words, naming what the reading leaves open). Each "
-        "stands on its own; no introduction and no summary."
+        "Write one explanation of the topic as exactly three paragraphs, in "
+        "this order: plain (about 40 words, no jargon), standard (about 60 "
+        "words, in course language) and deeper (about 70 words, naming what "
+        "the reading leaves open). Each paragraph stands on its own; no "
+        "introduction and no summary."
     ),
     "quiz": (
         "Write exactly three multiple-choice questions on the topic, four "
@@ -113,12 +114,12 @@ _BRIEFS: dict[str, str] = {
         "Write exactly four flashcards. front is a prompt under twelve words; "
         "back is one sentence that would satisfy a marker."
     ),
-    "adaptation": (
-        "Write exactly four rows suggesting a study order for the topic. Use "
-        "the labels Starting point, Retires first, Returns first, Next "
-        "question. value is short (under six words); note is one or two "
-        "sentences. Do not claim the order adapts to scored results: it is a "
-        "suggestion from the passage."
+    "roadmap": (
+        "Write a roadmap for studying the topic as exactly five steps, in the "
+        "order a student should take them. Each step is one subtopic inside the "
+        "topic: title names it in under six words; body is one or two sentences "
+        "saying what it covers and what to do with it. Each step builds on the "
+        "one before it, so the five read as one flow."
     ),
 }
 
@@ -132,7 +133,7 @@ _SCHEMAS: dict[str, str] = {
         '"answerIndex":0,"note":"..."}]}'
     ),
     "cards": '{"cards":[{"front":"...","back":"..."}]}',
-    "adaptation": '{"rows":[{"label":"...","value":"...","note":"..."}]}',
+    "roadmap": '{"steps":[{"title":"...","body":"..."}]}',
 }
 
 _TOPIC_SYSTEM = (
