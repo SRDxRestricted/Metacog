@@ -62,7 +62,7 @@ export function LearningAssistant() {
   };
 
   const hint = !subject
-    ? "No subjects yet — add one in the knowledge hub."
+    ? "No subjects yet — add one in the library."
     : topics.length === 0
       ? "That subject has nothing uploaded yet, so there is no topic to read."
       : !topic
@@ -177,7 +177,7 @@ export function LearningAssistant() {
               ) : (
                 <p className="border border-dashed border-sand/30 px-3 py-3 text-[12px] leading-relaxed text-taupe">
                   Nothing is uploaded to this subject yet, so there are no topics
-                  to generate from. Add a document in the knowledge hub first.
+                  to generate from. Add a document in the library first.
                 </p>
               )}
             </div>

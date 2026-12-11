@@ -6,7 +6,7 @@ import { ThemeSwitcher } from "./ThemeSwitcher";
 
 const LINKS = [
   { label: "The Problem", href: "#problem" },
-  { label: "Knowledge Hub", href: "#/knowledge" },
+  { label: "Library", href: "#/knowledge" },
   { label: "Assistant", href: "#/assistant" },
   { label: "Interview Studio", href: "#/interview" },
   { label: "Skills", href: "#/skills" },

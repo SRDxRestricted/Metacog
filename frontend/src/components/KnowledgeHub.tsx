@@ -61,7 +61,7 @@ export function KnowledgeHub() {
 
           <div className="lg:col-span-6 lg:col-start-7">
             <Reveal>
-              <SectionLabel index="02">Knowledge hub</SectionLabel>
+              <SectionLabel index="02">Library</SectionLabel>
             </Reveal>
 
             <Reveal delay={0.06}>

@@ -335,7 +335,7 @@ function WorkspaceNotFound() {
           </h1>
           <p className="mt-6 max-w-[54ch] text-[15px] leading-[1.75] text-taupe">
             Workspaces are kept in this browser, so it may have been created in another one. Return
-            to the hub to open a workspace that is here, or add a new subject.
+            to the library to open a workspace that is here, or add a new subject.
           </p>
           <div className="mt-10">
             <a

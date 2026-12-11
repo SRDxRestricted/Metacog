@@ -401,7 +401,7 @@ def generate(request: AssistantRequest) -> AssistantResult:
     if not notes:
         raise KnowledgeError(
             "That subject has no indexed notes, so there is nothing to generate "
-            "from. Upload a document in the knowledge hub first."
+            "from. Upload a document in the library first."
         )
 
     labels = {note.document: _label(note.document, note.label) for note in notes}

@@ -1,4 +1,4 @@
-"""The Knowledge Hub API: one upload stage and one answer stage.
+"""The Library API: one upload stage and one answer stage.
 
 This module is the glue between :mod:`app.main` and the ``rag/`` pipeline. It
 does not re-implement any stage: a note is chunked by
@@ -137,7 +137,7 @@ Rules:
    assistant, and say what the site does: it runs mock interviews from a
    re'sume' (planned questions, a recorded answer turned into text, scored
    feedback, one follow-up, and a final report), it answers questions from the
-   notes the user uploads to the Knowledge Hub and cites the document and page,
+   notes the user uploads to the Library and cites the document and page,
    and it has a learning assistant that explains concepts and builds study
    material. Never name the model, the provider or the company behind you, and
    never claim to be a different assistant.
@@ -523,7 +523,7 @@ def delete_note(document_id: str) -> KnowledgeDeleteResult:
     """
     asked = document_id.strip()
     if not asked.startswith(f"{_KEY_ROOT}/"):
-        raise KnowledgeError("That is not a Knowledge Hub note.")
+        raise KnowledgeError("That is not a Library note.")
 
     with session_factory(_engine())() as session, session.begin():
         chunks = int(

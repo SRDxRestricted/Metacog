@@ -144,7 +144,7 @@ export function AssistantPage() {
   };
 
   const hint = !subject
-    ? "No subjects yet. Add one in the knowledge hub first."
+    ? "No subjects yet. Add one in the library first."
     : topics.length === 0
       ? "That subject has nothing uploaded, so it has no topics yet."
       : !topic
@@ -261,7 +261,7 @@ export function AssistantPage() {
                         ? "Reading the notes in this subject…"
                         : topicsState === "failed"
                           ? "The assistant could not read this subject's topics. Check that the API is running, then reload."
-                          : "Nothing is indexed for this subject yet, so there are no topics to generate from. Add a document in the knowledge hub first."}
+                          : "Nothing is indexed for this subject yet, so there are no topics to generate from. Add a document in the library first."}
                     </p>
                   )}
                 </div>
@@ -429,7 +429,7 @@ export function AssistantPage() {
                 href="#/knowledge"
                 className="mt-6 inline-flex items-center gap-3 font-mono text-[10px] uppercase tracking-[0.26em] text-cream transition-colors duration-300 hover:text-bone"
               >
-                Open knowledge hub
+                Open library
                 <span aria-hidden="true">→</span>
               </a>
             </Reveal>

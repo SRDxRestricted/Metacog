@@ -6,7 +6,7 @@
 #
 # Usage:  ./dev.sh [extra uvicorn args]
 #
-# Only the Knowledge Hub routes (/knowledge/upload, /knowledge/ask) need the
+# Only the Library routes (/knowledge/upload, /knowledge/ask) need the
 # database; the interview routes and /health do not. Starting both together just
 # keeps local work to a single command.
 #

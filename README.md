@@ -40,8 +40,8 @@ Nothing is answered from the model's imagination. Each answer is retrieved from 
 <table>
   <tr>
     <td width="50%">
-      <img src="Knowledge%20Hub.png" alt="Knowledge Hub: workspaces, notes and grounded chat" width="100%">
-      <p align="center"><sub><b>Knowledge Hub</b> — every subject keeps its own notes, chat and counts.</sub></p>
+      <img src="Knowledge%20Hub.png" alt="Library: workspaces, notes and grounded chat" width="100%">
+      <p align="center"><sub><b>Library</b> — every subject keeps its own notes, chat and counts.</sub></p>
     </td>
     <td width="50%">
       <img src="Assistant.png" alt="Learning assistant: subject, topic and the four outputs" width="100%">
@@ -72,7 +72,7 @@ flowchart LR
 
   subgraph api["FastAPI · app/"]
     IV["Interview<br/>questions · speech · transcription<br/>evaluation · follow-up · report"]
-    KH["Knowledge Hub<br/>upload · ask · delete"]
+    KH["Library<br/>upload · ask · delete"]
     AS["Learning assistant<br/>topics · four outputs"]
   end
 
@@ -103,8 +103,8 @@ The pipeline lives in `rag/` and is **imported, never copied**. The API adds the
 | Module | What it does | Docs |
 | --- | --- | --- |
 | `rag/` | Stages 1–10: PDF/DOCX extraction, token-safe chunking, `all-MiniLM-L6-v2` embeddings, pgvector storage, semantic + hybrid (BM25 + vector) retrieval, cross-encoder reranking, grounded answers, and labelled evaluation and tuning | [rag/README.md](rag/README.md) |
-| `app/` | The application API: interview planning, résumé reading, speech, transcription, evaluation, follow-ups, reports; the Knowledge Hub; and the learning assistant | [Endpoints](#api-reference) |
-| `frontend/` | The site: landing page, auth, dashboard, Knowledge Hub, assistant, interview studio, skill intelligence | [frontend/](frontend) |
+| `app/` | The application API: interview planning, résumé reading, speech, transcription, evaluation, follow-ups, reports; the Library; and the learning assistant | [Endpoints](#api-reference) |
+| `frontend/` | The site: landing page, auth, dashboard, Library, assistant, interview studio, skill intelligence | [frontend/](frontend) |
 
 ---
 
@@ -129,7 +129,7 @@ Every stage is documented, parameterised and measured in [`rag/README.md`](rag/R
 
 ## The three products
 
-### Knowledge Hub
+### Library
 
 Upload notes into a subject, ask questions across all of them or just one, and get an answer with its page. Re-uploading a note replaces it instead of duplicating it; deleting a note removes its chunks; deleting a subject removes everything it holds. Questions that ask for the shape of the notes — *"important topics from module 2"*, *"frame exam questions from these notes"* — are read from a spread across that note, so the answer is a study aid built from your material rather than a generic reply.
 
@@ -203,7 +203,7 @@ cd frontend && bun install && bun run dev
 
 Open <http://127.0.0.1:5173>. The API answers on <http://127.0.0.1:8000>, with interactive docs at `/docs`.
 
-`dev.sh` starts Docker Desktop if the engine is not answering, starts `metacog-pg`, waits for it, then serves uvicorn with `--reload`. Only the Knowledge Hub and assistant routes need the database; `/health` and the interview routes start without it.
+`dev.sh` starts Docker Desktop if the engine is not answering, starts `metacog-pg`, waits for it, then serves uvicorn with `--reload`. Only the Library and assistant routes need the database; `/health` and the interview routes start without it.
 
 **Other platforms:** the paths above use the Windows layout (`.venv/Scripts/python`). On macOS or Linux, use `.venv/bin/python`.
 
@@ -240,7 +240,7 @@ Model keys are read on the server. They never reach the browser bundle.
 | `POST /interview/followup` | `{question, focus, answer, stats, asked[]}` | the one follow-up it earns, or `null` |
 | `POST /interview/report` | `{answers[], role, subject}` | the whole interview, read at once |
 
-### Knowledge Hub
+### Library
 
 | Endpoint | Body | Returns |
 | --- | --- | --- |

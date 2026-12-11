@@ -14,7 +14,7 @@ import { Reveal, SectionLabel, Shell } from "./primitives";
 
 const MODULES = [
   {
-    title: "Knowledge Hub",
+    title: "Library",
     href: "#/knowledge",
     blurb: "Every subject you have uploaded, with the chat that reads across it.",
   },
@@ -148,7 +148,7 @@ export function DashboardPage() {
                   href="#/knowledge"
                   className="inline-flex items-center gap-3 bg-cream px-6 py-3.5 font-mono text-[10px] uppercase tracking-[0.26em] text-ink transition-colors duration-300 hover:bg-linen sm:text-[11px]"
                 >
-                  Open Knowledge Hub
+                  Open Library
                   <span aria-hidden="true">→</span>
                 </a>
                 {email ? (

@@ -253,7 +253,7 @@ export function KnowledgeHubPage() {
 
           <Shell className="pb-12 pt-14 sm:pt-16">
             <Reveal>
-              <SectionLabel index="02">Knowledge hub</SectionLabel>
+              <SectionLabel index="02">Library</SectionLabel>
             </Reveal>
 
             <div className="mt-8 grid gap-8 lg:grid-cols-12 lg:items-end">

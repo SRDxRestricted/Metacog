@@ -1,6 +1,6 @@
 # Metacog API - the dependency set for hosting `app/` on its own.
 #
-# The API serves the interview module and the Knowledge Hub routes.
+# The API serves the interview module and the Library routes.
 # `app/knowledge.py` imports the `rag/` pipeline, and every `rag/src` module is
 # written to be importable without the models loaded: the embedding model and
 # the cross-encoder are imported inside the functions that use them. That means
@@ -10,7 +10,7 @@
 # The embedder itself is the one thing left out: `sentence-transformers` and
 # `torch` are heavy (several GB, ~600 MB resident for both models) and a host
 # that cannot afford them should say so rather than fail to deploy. Install
-# `rag/requirements.txt` as well wherever the Knowledge Hub has to answer; the
+# `rag/requirements.txt` as well wherever the Library has to answer; the
 # routes return 503 with a plain explanation until they are present.
 #
 #   pip install -r requirements.txt -r rag/requirements.txt
