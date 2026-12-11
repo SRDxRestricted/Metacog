@@ -16,6 +16,7 @@ export function Nav() {
   const [scrolled, setScrolled] = useState(false);
   const [open, setOpen] = useState(false);
   const { session } = useSession();
+  const signedIn = Boolean(session) || import.meta.env.DEV;
   const reduce = useReducedMotion();
 
   useEffect(() => {
@@ -86,10 +87,10 @@ export function Nav() {
         <div className="flex shrink-0 items-center gap-2">
           <ThemeSwitcher />
           <a
-            href={session ? "#/dashboard" : "#/auth"}
+            href={signedIn ? "#/dashboard" : "#/auth"}
             className="hidden items-center gap-2 whitespace-nowrap bg-cream px-5 py-3 font-mono text-[10px] uppercase tracking-[0.24em] text-ink transition-colors duration-300 hover:bg-linen sm:inline-flex"
           >
-            {session ? "Dashboard" : "Get started"}
+            {signedIn ? "Dashboard" : "Get started"}
             <span aria-hidden="true">→</span>
           </a>
           <button
@@ -133,11 +134,11 @@ export function Nav() {
                   </a>
                 ))}
                 <a
-                  href={session ? "#/dashboard" : "#/auth"}
+                  href={signedIn ? "#/dashboard" : "#/auth"}
                   onClick={() => setOpen(false)}
                   className="mt-6 inline-flex items-center justify-center gap-2 bg-cream px-5 py-4 font-mono text-[10px] uppercase tracking-[0.24em] text-ink"
                 >
-                  {session ? "Dashboard" : "Get started"}
+                  {signedIn ? "Dashboard" : "Get started"}
                   <span aria-hidden="true">→</span>
                 </a>
               </Shell>

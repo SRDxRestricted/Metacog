@@ -8,6 +8,7 @@ const HEADLINE = ["One mind for", "everything", "you know."];
 export function Hero() {
   const section = useRef<HTMLElement>(null);
   const { session } = useSession();
+  const signedIn = Boolean(session) || import.meta.env.DEV;
   const reduce = useReducedMotion();
   const { scrollYProgress } = useScroll({
     target: section,
@@ -96,8 +97,8 @@ export function Hero() {
             </Reveal>
             <Reveal delay={0.54} className="sm:col-span-5 sm:justify-self-end">
               <div className="flex flex-wrap items-center gap-3">
-                <Action href={session ? "#/dashboard" : "#/auth"}>
-                  {session ? "Dashboard" : "Get started"}
+                <Action href={signedIn ? "#/dashboard" : "#/auth"}>
+                  {signedIn ? "Dashboard" : "Get started"}
                 </Action>
                 <Action href="#how-it-works" variant="outline">
                   How it works
